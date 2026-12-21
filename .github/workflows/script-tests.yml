@@ -1,0 +1,26 @@
+name: Script Tests (Mocked Stellar CLI)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    paths:
+      - "scripts/**"
+      - ".github/workflows/script-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test-scripts:
+    name: Run isolated script regression tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run mocked Stellar CLI script tests
+        run: |
+          chmod +x scripts/tests/test-scripts.sh
+          bash scripts/tests/test-scripts.sh
