@@ -106,5 +106,13 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 
 - All public entrypoints, types, fields, and errors must have rustdoc comments.
 - Never use `unwrap()` or `panic!` on untrusted user inputs in contract code; return `ContractError`.
+  This is enforced: `contracts/amm_pool/src/lib.rs` denies `clippy::unwrap_used`,
+  `clippy::expect_used` and `clippy::panic` outside `cfg(test)`, and CI runs
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, so a new `unwrap()`,
+  `expect()` or `panic!` in contract code fails the build. Tests may still use them.
+- `unsafe` code is forbidden (`#![forbid(unsafe_code)]`).
+- `math.rs` warns on `clippy::arithmetic_side_effects` (an error in CI). Use the checked helpers;
+  if a plain operator is provably safe, add a scoped `#[allow(clippy::arithmetic_side_effects)]`
+  with a comment explaining why it cannot overflow, underflow or divide by zero.
 - Keep state mutations before external `TokenClient` calls (Checks-Effects-Interactions).
 - Never commit `.env` files, secret keys, or build artifacts (`target/`, `*.wasm`).
