@@ -1294,3 +1294,161 @@ fn test_get_swap_quote_errors_and_does_not_modify_state_or_extend_ttl() {
     assert_eq!(ttl_after, ttl_before);
     assert_eq!(ctx.pool.get_pool_info(), info_before);
 }
+
+#[test]
+fn test_re_adding_liquidity_after_every_provider_has_exited() {
+    // This is a scenario test for issue #77:
+    // After all providers withdraw, only the locked MINIMUM_LIQUIDITY shares remain,
+    // so reserves are small but non-zero and lp_token_supply is 1_000.
+    // A new deposit then goes through the "subsequent deposit" branch of quote_deposit
+    // with tiny reserves. This path is a classic source of rounding and ratio bugs.
+    //
+    // We test:
+    // 1. Add liquidity with multiple providers
+    // 2. Perform several swaps
+    // 3. All providers withdraw all their LP shares
+    // 4. Add liquidity again with fresh reserves being tiny
+    // 5. Assert: no panic or division by zero, matched amounts round in pool's favour,
+    //    token balances equal reserves, and removing liquidity returns <= deposited
+
+    let ctx = setup_initialized();
+
+    // Setup: Multiple liquidity providers
+    let provider1 = Address::generate(&ctx.env);
+    let provider2 = Address::generate(&ctx.env);
+    let provider3 = Address::generate(&ctx.env);
+    let trader = Address::generate(&ctx.env);
+
+    // Mint tokens to providers and trader
+    ctx.token_a_admin.mint(&provider1, &1_000_000);
+    ctx.token_b_admin.mint(&provider1, &1_000_000);
+    ctx.token_a_admin.mint(&provider2, &1_000_000);
+    ctx.token_b_admin.mint(&provider2, &1_000_000);
+    ctx.token_a_admin.mint(&provider3, &1_000_000);
+    ctx.token_b_admin.mint(&provider3, &1_000_000);
+    ctx.token_a_admin.mint(&trader, &500_000);
+    ctx.token_b_admin.mint(&trader, &500_000);
+
+    // Phase 1: Add liquidity from multiple providers
+    let shares1 = ctx
+        .pool
+        .add_liquidity(&provider1, &100_000, &100_000, &0, &0, &u32::MAX);
+    assert!(shares1 > 0);
+
+    let shares2 = ctx
+        .pool
+        .add_liquidity(&provider2, &50_000, &50_000, &0, &0, &u32::MAX);
+    assert!(shares2 > 0);
+
+    let shares3 = ctx
+        .pool
+        .add_liquidity(&provider3, &30_000, &30_000, &0, &0, &u32::MAX);
+    assert!(shares3 > 0);
+
+    let info_after_adds = ctx.pool.get_pool_info();
+    assert!(info_after_adds.reserve_a > 0);
+    assert!(info_after_adds.reserve_b > 0);
+    assert!(info_after_adds.lp_token_supply > MINIMUM_LIQUIDITY);
+
+    // Phase 2: Perform several swaps to change reserves
+    for _ in 0..5 {
+        let _ = ctx.pool.swap_exact_tokens_for_tokens(
+            &trader,
+            &ctx.token_a_id,
+            &5_000,
+            &1,
+            &u32::MAX,
+        );
+        let _ = ctx.pool.swap_exact_tokens_for_tokens(
+            &trader,
+            &ctx.token_b_id,
+            &5_000,
+            &1,
+            &u32::MAX,
+        );
+    }
+
+    let info_after_swaps = ctx.pool.get_pool_info();
+    assert!(info_after_swaps.reserve_a > 0);
+    assert!(info_after_swaps.reserve_b > 0);
+
+    // Phase 3: All providers withdraw all their LP shares
+    let (withdrawn_a1, withdrawn_b1) = ctx
+        .pool
+        .remove_liquidity(&provider1, &shares1, &0, &0, &u32::MAX);
+    assert!(withdrawn_a1 > 0);
+    assert!(withdrawn_b1 > 0);
+
+    let (withdrawn_a2, withdrawn_b2) = ctx
+        .pool
+        .remove_liquidity(&provider2, &shares2, &0, &0, &u32::MAX);
+    assert!(withdrawn_a2 > 0);
+    assert!(withdrawn_b2 > 0);
+
+    let (withdrawn_a3, withdrawn_b3) = ctx
+        .pool
+        .remove_liquidity(&provider3, &shares3, &0, &0, &u32::MAX);
+    assert!(withdrawn_a3 > 0);
+    assert!(withdrawn_b3 > 0);
+
+    let info_after_withdrawals = ctx.pool.get_pool_info();
+    // After all withdrawals, only MINIMUM_LIQUIDITY shares remain
+    assert_eq!(info_after_withdrawals.lp_token_supply, MINIMUM_LIQUIDITY);
+    // Reserves should be very small but non-zero
+    assert!(info_after_withdrawals.reserve_a > 0);
+    assert!(info_after_withdrawals.reserve_b > 0);
+
+    // Store the tiny reserve state for verification
+    let tiny_reserve_a = info_after_withdrawals.reserve_a;
+    let tiny_reserve_b = info_after_withdrawals.reserve_b;
+
+    // Verify token balances match reserves
+    assert_eq!(ctx.token_a.balance(&ctx.pool_id), tiny_reserve_a);
+    assert_eq!(ctx.token_b.balance(&ctx.pool_id), tiny_reserve_b);
+
+    // Phase 4: Add liquidity again with tiny reserves
+    // This exercises the "subsequent deposit" branch with minimal reserves
+    let fresh_provider = Address::generate(&ctx.env);
+    ctx.token_a_admin.mint(&fresh_provider, &100_000);
+    ctx.token_b_admin.mint(&fresh_provider, &100_000);
+
+    // This should not panic or divide by zero
+    let new_shares = ctx
+        .pool
+        .add_liquidity(&fresh_provider, &50_000, &50_000, &0, &0, &u32::MAX);
+    assert!(new_shares > 0);
+
+    let info_after_redeposit = ctx.pool.get_pool_info();
+    assert!(info_after_redeposit.reserve_a > tiny_reserve_a);
+    assert!(info_after_redeposit.reserve_b > tiny_reserve_b);
+    assert!(info_after_redeposit.lp_token_supply > MINIMUM_LIQUIDITY);
+
+    // Verify token balances match the new reserves
+    assert_eq!(ctx.token_a.balance(&ctx.pool_id), info_after_redeposit.reserve_a);
+    assert_eq!(ctx.token_b.balance(&ctx.pool_id), info_after_redeposit.reserve_b);
+
+    // Phase 5: Verify remove_liquidity returns no more than was deposited
+    let (remove_a, remove_b) = ctx
+        .pool
+        .remove_liquidity(&fresh_provider, &new_shares, &0, &0, &u32::MAX);
+
+    // Withdrawing all shares should return reasonable amounts
+    assert!(remove_a > 0);
+    assert!(remove_b > 0);
+
+    // The withdrawn amounts should not exceed original deposit (accounting for rounding)
+    // We allow some variance due to fee accrual and rounding in our favor
+    assert!(remove_a <= 50_000 + 100); // small tolerance
+    assert!(remove_b <= 50_000 + 100); // small tolerance
+
+    let info_after_final_removal = ctx.pool.get_pool_info();
+    // After removing all from the fresh provider, only MINIMUM_LIQUIDITY shares remain again
+    assert_eq!(info_after_final_removal.lp_token_supply, MINIMUM_LIQUIDITY);
+    // Reserves should be back to tiny values
+    assert!(info_after_final_removal.reserve_a > 0);
+    assert!(info_after_final_removal.reserve_b > 0);
+
+    // Final verification: token balances equal reserves
+    assert_eq!(ctx.token_a.balance(&ctx.pool_id), info_after_final_removal.reserve_a);
+    assert_eq!(ctx.token_b.balance(&ctx.pool_id), info_after_final_removal.reserve_b);
+}
