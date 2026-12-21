@@ -174,6 +174,8 @@ stellar contract invoke \
 | Token B | Stellar Testnet | `TODO` | Set `TOKEN_B_ADDRESS` in the environment |
 | Deployment transaction | Stellar Testnet | `TODO` | Fill after deployment |
 
+Run `./scripts/verify-deployment.sh` after deployment to verify on-chain state (`get_admin`, `get_fee_rate`, `get_paused`, `get_pool_info`) in read-only mode (`--send=no`, no transactions submitted); it exits non-zero on `TODO` placeholders or mismatches.
+
 ## Test Coverage
 
 - **Test status**: See the latest CI run; the suite includes unit, auth, integration, and deterministic randomized invariant tests.
