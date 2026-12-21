@@ -31,10 +31,17 @@ pub enum ContractError {
     SlippageExceeded = 11,
     /// An arithmetic operation overflowed or underflowed `i128`.
     ArithmeticOverflow = 12,
+    // Internally unreachable via public entrypoints: every caller validates
+    // divisors > 0 before calling `math::checked_div` (returning `InvalidReserve`
+    // or `InvalidAmount` first). Covered directly via `math::checked_div` unit tests.
     /// An arithmetic operation attempted to divide by zero.
     DivisionByZero = 13,
     /// Pool reserves are inconsistent or insufficient for the operation.
     InvalidReserve = 14,
+    // Internally unreachable via public entrypoints: `add_liquidity` enforces
+    // `amount_a > 0` and `amount_b > 0` (`InvalidAmount`), `quote_deposit` enforces
+    // positive reserves (`InvalidReserve`), and `div_ceil` on positive inputs is
+    // always >= 1. Covered directly via `math::quote_deposit` unit tests.
     /// Deposit amounts are too small to match the pool ratio with positive tokens.
     InvalidPoolRatio = 15,
     /// Computed LP shares or effective swap input is below the minimum threshold.
@@ -43,6 +50,10 @@ pub enum ContractError {
     InvalidOutput = 17,
     /// Burned LP shares would yield zero of at least one underlying token.
     AmountOutTooSmall = 18,
+    // Defense-in-depth guard: the Soroban host blocks direct contract re-entry at
+    // the runtime layer before `enter_non_reentrant` executes, so a live callback
+    // aborts with a host error. Entrypoint propagation of `ContractError::Reentrancy`
+    // is verified directly with the temporary lock active in unit tests.
     /// A reentrant call into the pool was detected during an external token transfer.
     Reentrancy = 19,
     /// The transaction deadline is earlier than the current ledger sequence.
