@@ -1294,3 +1294,100 @@ fn test_get_swap_quote_errors_and_does_not_modify_state_or_extend_ttl() {
     assert_eq!(ttl_after, ttl_before);
     assert_eq!(ctx.pool.get_pool_info(), info_before);
 }
+
+fn assert_floor_sqrt(n: i128, r: i128) {
+    assert!(n >= 0);
+    assert!(r >= 0);
+    if r == 0 {
+        assert_eq!(n, 0);
+    } else {
+        assert!(r <= n / r);
+    }
+    let next = r + 1;
+    assert!(next > n / next);
+}
+
+#[test]
+fn test_integer_sqrt_zero_and_negative_inputs() {
+    let r_zero = integer_sqrt(0);
+    assert_eq!(r_zero, 0);
+    assert_floor_sqrt(0, r_zero);
+
+    for n in [-1, -4, -1_000_000, i128::MIN] {
+        assert_eq!(integer_sqrt(n), 0);
+    }
+}
+
+#[test]
+fn test_integer_sqrt_one_and_small_perfect_squares() {
+    let cases = [
+        (1, 1),
+        (4, 2),
+        (9, 3),
+        (16, 4),
+        (25, 5),
+        (36, 6),
+        (49, 7),
+        (64, 8),
+        (81, 9),
+        (100, 10),
+        (1_000_000, 1_000),
+    ];
+
+    for (n, expected) in cases {
+        let r = integer_sqrt(n);
+        assert_eq!(r, expected);
+        assert_floor_sqrt(n, r);
+    }
+}
+
+#[test]
+fn test_integer_sqrt_values_below_and_above_squares() {
+    let cases = [
+        (2, 1),
+        (3, 1),
+        (5, 2),
+        (8, 2),
+        (10, 3),
+        (15, 3),
+        (17, 4),
+        (24, 4),
+        (26, 5),
+        (99, 9),
+        (101, 10),
+        (999_999, 999),
+        (1_000_001, 1_000),
+    ];
+
+    for (n, expected) in cases {
+        let r = integer_sqrt(n);
+        assert_eq!(r, expected);
+        assert_floor_sqrt(n, r);
+    }
+
+    let root = 1i128 << 63;
+    let square = 1i128 << 126;
+
+    let r_below = integer_sqrt(square - 1);
+    assert_eq!(r_below, root - 1);
+    assert_floor_sqrt(square - 1, r_below);
+
+    let r_exact = integer_sqrt(square);
+    assert_eq!(r_exact, root);
+    assert_floor_sqrt(square, r_exact);
+
+    let r_above = integer_sqrt(square + 1);
+    assert_eq!(r_above, root);
+    assert_floor_sqrt(square + 1, r_above);
+}
+
+#[test]
+fn test_integer_sqrt_i128_max() {
+    let r = integer_sqrt(i128::MAX);
+    assert!(r > 0);
+    assert_floor_sqrt(i128::MAX, r);
+
+    let r_prev = integer_sqrt(i128::MAX - 1);
+    assert_floor_sqrt(i128::MAX - 1, r_prev);
+    assert_eq!(r_prev, r);
+}
