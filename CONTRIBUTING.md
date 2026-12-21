@@ -74,6 +74,16 @@ for f in scripts/*.sh; do bash -n "$f"; done
 shellcheck scripts/*.sh
 ```
 
+## Pinned GitHub Actions
+
+Every `uses:` reference in `.github/workflows/` is pinned to a full commit SHA, with the release it came from in a trailing comment:
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+Dependabot (`.github/dependabot.yml`) opens weekly update PRs for these pins and updates the SHA and the version comment together. When adding or bumping an action by hand, resolve the SHA from the upstream repository's release tag (for example `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha`) rather than copying it from another project.
+
 ## Repository protection recommendations
 
 Configure branch protection (or a ruleset) for `main` to require the complete CI workflow to pass and at least one approving review before merge. Require branches to be up to date if that matches the repository's merge policy. These are recommendations; repository settings have not been inspected or changed here.
