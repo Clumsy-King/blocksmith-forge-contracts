@@ -65,6 +65,15 @@ npx markdownlint-cli2 "**/*.md" "!target/**"
 lychee --config lychee.toml "**/*.md"
 ```
 
+## Shell Script Checks
+
+The `Shell Scripts` CI job runs `bash -n` and [ShellCheck](https://www.shellcheck.net/) on every script in `scripts/*.sh`. ShellCheck is pinned to the version and SHA-256 in `.github/workflows/ci.yml`. The job only parses the scripts; it never runs them against a network. To run the same checks locally:
+
+```bash
+for f in scripts/*.sh; do bash -n "$f"; done
+shellcheck scripts/*.sh
+```
+
 ## Repository protection recommendations
 
 Configure branch protection (or a ruleset) for `main` to require the complete CI workflow to pass and at least one approving review before merge. Require branches to be up to date if that matches the repository's merge policy. These are recommendations; repository settings have not been inspected or changed here.
