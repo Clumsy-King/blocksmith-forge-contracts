@@ -174,6 +174,8 @@ stellar contract invoke \
 | Token B | Stellar Testnet | `TODO` | Set `TOKEN_B_ADDRESS` in the environment |
 | Deployment transaction | Stellar Testnet | `TODO` | Fill after deployment |
 
+Schema validation is enforced in CI via `deployments.schema.json` using an all-or-nothing rule: either all deployment and `provenance` fields remain `"TODO"`, or all are populated with valid `C...` contract/token addresses, a `G...` deployer account, 64-character hex hashes, and an ISO-8601 `deployed_at` timestamp. Validate locally with `check-jsonschema --schemafile deployments.schema.json deployments.json`.
+
 ## Test Coverage
 
 - **Test status**: See the latest CI run; the suite includes unit, auth, integration, and deterministic randomized invariant tests.
