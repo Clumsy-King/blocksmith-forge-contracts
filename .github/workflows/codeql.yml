@@ -2,11 +2,12 @@ name: CodeQL
 
 on:
   push:
-    branches: [main, activity-readiness]
+    branches: [main]
   pull_request:
     branches: [main]
   schedule:
     - cron: "31 4 * * 1"
+  
 
 permissions:
   contents: read
