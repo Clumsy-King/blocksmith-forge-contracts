@@ -94,7 +94,7 @@ Each live entry has a remaining TTL measured in ledgers. If that TTL is not exte
 
 This contract never calls a restore helper. Restoration is a Soroban ledger operation: a transaction restores archived instance or persistent entries (automatically when they are included in the restore list, or with `RestoreFootprintOp`) before the contract runs. If an archived entry is in the footprint and is not restored, the transaction fails before contract logic executes. Restoration makes the entry live again at the network minimum TTL. It does not apply `INSTANCE_TTL_EXTEND_TO` or `PERSISTENT_TTL_EXTEND_TO`. A later mutating call that reaches `extend_ttl` is what bumps remaining lifetime toward `3_888_000` ledgers once the TTL has fallen below `172_800`. Reads, writes, and restoration alone do not extend TTL.
 
-See the [liveness notes](SECURITY.md#liveness-notes) in `SECURITY.md` for the operational consequences of these TTLs.
+See the [liveness notes](SECURITY.md#liveness-notes) in `SECURITY.md` for the operational consequences of these TTLs and the [LP Position Expiry and Recovery Policy](docs/LP_POSITION_EXPIRY_POLICY.md) for the full accounting trace, threat review, and recovery guidance.
 
 ## 3. Core AMM Mathematics (`src/math.rs`)
 
