@@ -31,7 +31,7 @@ If an instance or persistent entry expires, Soroban archives it. Archived entrie
 
 ## Known limitations and trust assumptions
 
-- Fee-on-transfer, rebasing, and non-standard token contracts are unsupported; reserve accounting assumes exact token transfers.
+- Fee-on-transfer, rebasing, and non-standard token contracts are unsupported; reserve accounting assumes exact token transfers. See [Supported Token Behavior](docs/SUPPORTED_TOKENS.md) for tested transfer semantics, explicit unsupported-token demonstrations, and untested external assumptions.
 - Tokens sent directly to the pool contract address (instead of through `add_liquidity` or a swap) raise the pool's token balance but not `reserve_a`/`reserve_b`. Those tokens are credited to nobody, are not included in swap quotes or LP withdrawals, and cannot be recovered by the current code.
 - LP shares are internal and non-transferable. There is no factory or duplicate-pair registry.
 - The administrator controls fees (within the 10% cap), pause state, and future admin proposal. The pause blocks swaps and additions; withdrawals remain enabled.
