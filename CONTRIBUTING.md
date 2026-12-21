@@ -51,6 +51,10 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
    ```
    (Or run `just check` / `make check`.)
 
+## Fuzzing
+
+Fuzz targets for `amm_pool::math` live in [`fuzz/`](fuzz/README.md) and are excluded from the root Cargo workspace. Running them requires a nightly toolchain (`cargo +nightly fuzz run <target>`) even though `rust-toolchain.toml` pins stable; see [fuzz/README.md](fuzz/README.md) for setup and usage.
+
 ## Documentation Checks
 
 Pull requests automatically run Markdown linting and link checking in the `Docs Lint & Links` CI job (`.github/workflows/ci.yml`):
