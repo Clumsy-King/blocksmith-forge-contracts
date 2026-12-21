@@ -51,6 +51,14 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
    ```
    (Or run `just check` / `make check`.)
 
+## Coverage Policy
+
+The `Coverage` CI job (`.github/workflows/ci.yml`) runs `cargo llvm-cov --workspace --locked`, uploads `lcov.info`, writes a summary table to the GitHub Actions step summary, and enforces a minimum line-coverage floor (`COVERAGE_MIN_LINES`, currently `90%`).
+
+- **Baseline and headroom**: The floor is set below the measured workspace baseline (~98.7% lines, ~96.6% regions) so routine refactors do not cause brittle failures while meaningful coverage regressions fail CI with a clear summary.
+- **Assertion quality over raw percentages**: Line coverage only shows which lines were executed during tests; it **does not prove correctness or security**. Never add shallow tests that merely execute code without asserting state transitions, return values, authorization checks, error variants, or invariants.
+- **Updating the threshold**: When meaningful contract or test changes shift the baseline, measure the new workspace coverage (`just coverage` or the `Coverage` CI job summary), update `COVERAGE_MIN_LINES` in `.github/workflows/ci.yml`, and document the measured baseline and rationale in the pull request description for maintainer review.
+
 ## Documentation Checks
 
 Pull requests automatically run Markdown linting and link checking in the `Docs Lint & Links` CI job (`.github/workflows/ci.yml`):
