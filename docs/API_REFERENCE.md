@@ -37,24 +37,67 @@ Deposits up to `(amount_a, amount_b)` from `provider` into the pool and mints LP
 ### `remove_liquidity`
 
 ```text
-remove_liquidity(provider, lp_token_amount, amount_a_min, amount_b_min, deadline) -> (i128, i128)
+remove_liquidity(provider, lp_token_amount, amount_a_min, amount_b_min, deadline) -> Result<(i128, i128), ContractError>
 ```
 
 Burns `lp_token_amount` LP shares from `provider` and returns proportional `(amount_a, amount_b)`.
 
-- Withdrawals are permitted even while the pool is paused.
-- `amount_a_min` / `amount_b_min` are slippage guards; `deadline` is an inclusive ledger sequence.
+- Parameters & units:
+    - `provider: Address` - LP share owner (requires auth).
+    - `lp_token_amount: i128` - LP shares to burn in raw share units (`> 0`).
+    - `amount_a_min: i128` - minimum token_a payout in raw token units (`>= 0`).
+    - `amount_b_min: i128` - minimum token_b payout in raw token units (`>= 0`).
+    - `deadline: u32` - inclusive ledger sequence number.
+- Returns: `(amount_a, amount_b)` in raw token units (both rounded down via `quote_withdrawal`).
+- Check order:
+    1. `provider.require_auth()`
+    2. `lp_token_amount > 0` (`InvalidAmount`)
+    3. `amount_a_min >= 0` and `amount_b_min >= 0` (`InvalidAmount`)
+    4. `ledger <= deadline` (`DeadlineExpired`)
+    5. Reentrancy guard entry (`Reentrancy`)
+    6. Load `PoolInfo` (`NotInitialized`)
+    7. Load provider `LiquidityPosition` (`NoLiquidityPosition`)
+    8. `position.lp_token_balance >= lp_token_amount` (`InsufficientLpBalance`)
+    9. `quote_withdrawal` (`InvalidReserve`, `ArithmeticOverflow`, `DivisionByZero`, `AmountOutTooSmall`)
+    10. `amount_a >= amount_a_min && amount_b >= amount_b_min` (`SlippageExceeded`)
+    11. Proportional basis calculations (`ArithmeticOverflow`, `DivisionByZero`), storage updates, TTL extension, token transfers, event emission, reentrancy guard exit.
+- Errors: `InvalidAmount`, `DeadlineExpired`, `Reentrancy`, `NotInitialized`, `NoLiquidityPosition`, `InsufficientLpBalance`, `InvalidReserve`, `ArithmeticOverflow`, `DivisionByZero`, `AmountOutTooSmall`, `SlippageExceeded`.
+- Events: `LiquidityEvent` on topic (`symbol_short!("liq_rem"), provider`) with `provider`, `token_a_amount`, `token_b_amount`, `lp_tokens`, `is_add: false`.
+- Worked example: Pool initialized with `(100_000, 100_000)` (`lp_token_supply = 100_000`, `lp1` holds `99_000` shares after `MINIMUM_LIQUIDITY = 1_000` lock). Burning `49_500` shares with `min = (0, 0)` returns `(49_500, 49_500)` and leaves `lp1` with `49_500` shares (`pool.lp_token_supply = 50_500`).
 
 ### `swap_exact_tokens_for_tokens`
 
 ```text
-swap_exact_tokens_for_tokens(trader, token_in, amount_in, amount_out_min, deadline) -> i128
+swap_exact_tokens_for_tokens(trader, token_in, amount_in, amount_out_min, deadline) -> Result<i128, ContractError>
 ```
 
-Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the paired token. Returns the output amount.
+Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the paired token. Returns the `amount_out`.
 
-- Fees remain in the pool reserves, accruing to liquidity providers.
-- `amount_out_min` must be ≥ 0; `deadline` is an inclusive ledger sequence.
+- Parameters & units:
+    - `trader: Address` - swapper (requires auth).
+    - `token_in: Address` - must match either `token_a` or `token_b`.
+    - `amount_in: i128` - exact input in raw token units (`> 0`).
+    - `amount_out_min: i128` - minimum output in raw token units (`>= 0`).
+    - `deadline: u32` - inclusive ledger sequence number.
+- Returns: `amount_out` in raw token units (rounded down via `quote_swap_output`).
+- Check order:
+    1. `trader.require_auth()`
+    2. `amount_in > 0` (`InvalidAmount`)
+    3. `amount_out_min >= 0` (`InvalidAmount`)
+    4. `ledger <= deadline` (`DeadlineExpired`)
+    5. Pool not paused (`Paused`)
+    6. Reentrancy guard entry (`Reentrancy`)
+    7. Load `PoolInfo` (`NotInitialized`)
+    8. Match `token_in` against `token_a` / `token_b` (`InvalidToken`)
+    9. `quote_swap_output` (`InvalidReserve`, `InvalidFeeRate`, `ArithmeticOverflow`, `DivisionByZero`, `InvalidAmount`, `InvalidOutput`)
+    10. `amount_out >= amount_out_min` (`SlippageExceeded`)
+    11. Reserve updates (`ArithmeticOverflow`), storage write, TTL extension, token transfers, event emission, reentrancy guard exit.
+- Errors: `InvalidAmount`, `DeadlineExpired`, `Paused`, `Reentrancy`, `NotInitialized`, `InvalidToken`, `InvalidReserve`, `InvalidFeeRate`, `ArithmeticOverflow`, `DivisionByZero`, `InvalidOutput`, `SlippageExceeded`.
+- Events: `SwapEvent` on topic `(symbol_short!("swap"), trader, token_in, token_out)` with `trader`, `token_in`, `amount_in`, `token_out`, `amount_out`.
+- Worked example: Reserves `1_000_000` / `1_000_000`, `amount_in = 10_000`, fee `30` bps (`9_970 / 10_000` retained):
+    - `amount_in_with_fee = 10_000 * 9_970 = 99_700_000`
+    - `amount_out = floor((1_000_000 * 99_700_000) / (1_000_000 * 10_000 + 99_700_000)) = 9_871`
+    - Post-swap reserves: `1_010_000` / `990_129`.
 
 ### Read-only queries
 
@@ -123,3 +166,44 @@ The `deadline` parameter accepted by `add_liquidity`, `remove_liquidity`, and `s
 > **Ledger sequence ≠ wall-clock time.** A deadline of `current_sequence + 120` is approximately 10–12 minutes in the future on Testnet, but callers must not rely on a fixed conversion ratio. Use a small, near-term ledger number for time-sensitive operations and query the current sequence immediately before submitting.
 
 See the [README — Querying the current ledger sequence](../README.md#querying-the-current-ledger-sequence-for-deadlines) for a copyable CLI example.
+
+---
+
+## Choosing slippage limits and deadlines
+
+Minimum amounts and deadlines are the integrator's only protection against price movement between quoting and execution — including movement caused by the pool admin (fee changes, pauses) or by other traders ordering transactions around yours. Set them deliberately; never leave them at `0`.
+
+### Swaps: quote first, then apply a tolerance
+
+1. Call `get_swap_quote(token_in, amount_in)` immediately before submitting. It is read-only and reflects current reserves and the current fee — but it is **not a binding price**: reserves and the fee can both change before your swap executes.
+2. Set `amount_out_min = floor(quote × (10_000 − tolerance_bps) / 10_000)`. A 0.5% tolerance is `tolerance_bps = 50`. Tighter tolerances revert more often in volatile pools; looser tolerances accept worse fills.
+3. Never pass `amount_out_min = 0`. Zero is accepted by the contract and disables slippage protection entirely — the swap executes at whatever output the reserves and fee produce at execution time.
+
+### Deposits and withdrawals: derive minimums from the current ratio
+
+`amount_a_min` / `amount_b_min` on `add_liquidity` are checked against the **matched** amounts (`used_a` / `used_b` from the optimal-ratio calculation), not the amounts you offered. One side is always the limiting side and is used in full, so set both minimums from the pool's current reserve ratio (via `get_pool_info()`) with your tolerance applied — not from round numbers. The same applies to the payout minimums on `remove_liquidity`. Zero minimums are accepted and mean no protection.
+
+### Deadlines: short and near-term
+
+Use a near-term ledger sequence — roughly `current_sequence + 10` to `+ 20` for interactive use. The deadline is inclusive (`ledger > deadline` rejects) and bounds how long your transaction may sit before executing at a stale price. It does **not** control ordering inside that window: another transaction can still execute immediately before yours.
+
+### Worked example
+
+Reserves are 1,000,000 / 1,000,000 and you swap `amount_in = 10,000`. Output follows `quote_swap_output` (rounds down):
+
+```text
+amount_out = floor(output_reserve × amount_in × (10_000 − fee)
+                   / (input_reserve × 10_000 + amount_in × (10_000 − fee)))
+```
+
+- At the default 30 bps fee, `get_swap_quote` returns **9,871**. With a 0.5% tolerance, `amount_out_min = floor(9,871 × 9,950 / 10,000) = 9,821`.
+- **Admin fee raise:** if the admin raises the fee to the 1,000 bps cap before your swap executes, output drops to **8,919**, below 9,821 — the swap reverts with `SlippageExceeded` instead of filling ~9.6% worse. With `amount_out_min = 0` it would have executed at 8,919.
+- **Sandwich:** an attacker front-runs with a 50,000 swap (receiving 47,482; reserves become 1,050,000 / 952,518). Your 10,000 swap now quotes **8,959**, below 9,821 — it reverts rather than filling at the manipulated price.
+- **Deposit:** reserves are 1,000,000 / 2,000,000 and you intend to deposit 10,000 / 20,000, so 0.5% minimums are 9,950 / 19,900. If trades move the ratio to 1,000,000 / 1,900,000 before execution, the matched `used_b` is 19,000, below 19,900 — the deposit reverts.
+
+### Limits of these protections
+
+- Minimums prevent a bad fill, not the attempt: a reverted transaction still costs its fee, and you must resubmit at the new price.
+- Movement inside your tolerance band still executes. A smaller front-run, or a fee increase that keeps output above `amount_out_min`, fills at the worse rate.
+- A quote is not a reservation. Nothing locks reserves or the fee between `get_swap_quote` and execution.
+- There is no integrator-side protection against `pause`: swaps and deposits revert with `Paused` until the admin unpauses. Withdrawals via `remove_liquidity` remain available while paused.

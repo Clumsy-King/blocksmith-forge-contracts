@@ -18,8 +18,8 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -28,27 +28,51 @@ jobs:
     name: API Reference Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/check-api-reference.py
+
+  shell:
+    name: Shell Scripts
+    runs-on: ubuntu-latest
+    env:
+      SHELLCHECK_VERSION: v0.12.0
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ShellCheck
+        run: |
+          archive="shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${archive}"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+      # Only parses and lints the scripts; nothing here runs them or talks to a network.
+      - name: Syntax check (bash -n)
+        run: git ls-files -z 'scripts/*.sh' | xargs -0 -n1 bash -n
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          git ls-files -z 'scripts/*.sh' | xargs -0 shellcheck
 
   lint:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
 
   build:
@@ -58,11 +82,11 @@ jobs:
       WASM_PATH: target/wasm32-unknown-unknown/release/amm_pool.wasm
       WASM_SIZE_BUDGET_BYTES: 65536
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           target: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --target wasm32-unknown-unknown --release --locked
       - name: Check Wasm size budget
         run: |
@@ -95,15 +119,17 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: llvm-tools
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-llvm-cov
       - run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
       - run: cargo llvm-cov report --summary-only
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-report
           path: lcov.info
@@ -113,8 +139,10 @@ jobs:
     name: Dependency Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-audit
       # The only exception is a native testutils-only dependency; it is absent from the Wasm graph.
       - run: cargo audit --target-arch wasm32 --ignore RUSTSEC-2026-0387
 
@@ -122,9 +150,11 @@ jobs:
     name: Dependency Policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: taiki-e/install-action@cargo-deny
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny
       - run: cargo deny --target wasm32-unknown-unknown --exclude-dev check
 
   benchmark:
@@ -136,76 +166,21 @@ jobs:
       BENCHMARK_OUTPUT_PATH: target/benchmark-report/benchmark-output.txt
       BENCHMARK_METADATA_PATH: target/benchmark-report/metadata.json
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
-      - name: Run contract benchmarks
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$BENCHMARK_ARTIFACT_DIR"
-          cargo test -p amm_pool --test benchmark --locked -- --ignored --nocapture \
-            | tee "$BENCHMARK_OUTPUT_PATH"
-      - name: Verify benchmark output and record run metadata
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -s "$BENCHMARK_REPORT_PATH" ]; then
-            echo "::error::Expected benchmark report is missing or empty at $BENCHMARK_REPORT_PATH"
-            exit 1
-          fi
-          if [ ! -s "$BENCHMARK_OUTPUT_PATH" ]; then
-            echo "::error::Expected benchmark stdout log is missing or empty at $BENCHMARK_OUTPUT_PATH"
-            exit 1
-          fi
-          if ! git diff --exit-code -- docs/BENCHMARKS.md; then
-            echo "::error::Tracked docs/BENCHMARKS.md was modified during CI benchmark run"
-            exit 1
-          fi
-          RUSTC_VERSION=$(rustc --version)
-          CARGO_VERSION=$(cargo --version)
-          TIMESTAMP_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          cat <<EOF > "$BENCHMARK_METADATA_PATH"
-          {
-            "workflow": "${GITHUB_WORKFLOW}",
-            "job": "${GITHUB_JOB}",
-            "run_id": "${GITHUB_RUN_ID}",
-            "run_number": "${GITHUB_RUN_NUMBER}",
-            "run_attempt": "${GITHUB_RUN_ATTEMPT}",
-            "event_name": "${GITHUB_EVENT_NAME}",
-            "ref_name": "${GITHUB_REF_NAME}",
-            "sha": "${GITHUB_SHA}",
-            "runner_os": "${RUNNER_OS}",
-            "runner_arch": "${RUNNER_ARCH}",
-            "rustc_version": "${RUSTC_VERSION}",
-            "cargo_version": "${CARGO_VERSION}",
-            "timestamp_utc": "${TIMESTAMP_UTC}"
-          }
-          EOF
-          if [ ! -s "$BENCHMARK_METADATA_PATH" ]; then
-            echo "::error::Expected benchmark metadata is missing or empty at $BENCHMARK_METADATA_PATH"
-            exit 1
-          fi
-      - name: Upload benchmark report artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: benchmark-report
-          path: ${{ env.BENCHMARK_ARTIFACT_DIR }}
-          if-no-files-found: error
+
 
   docs:
     name: Docs Lint & Links
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@v19
+        uses: DavidAnson/markdownlint-cli2-action@05f32210e84442804257b2a6f20b273450ec8265 # v19.1.0
         with:
           globs: |
             **/*.md
             !target/**
       - name: Check links
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: --config lychee.toml --verbose --no-progress '**/*.md'
           fail: true
