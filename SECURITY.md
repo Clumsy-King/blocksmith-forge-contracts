@@ -43,6 +43,31 @@ If an instance or persistent entry expires, Soroban archives it. Archived entrie
 - The scoped dependency scan also reports unmaintained-crate warnings for `adler 1.0.2`, `chrono 0.4.45`, and `paste 1.0.15`; the advisory feed reports no fixed upgrades for these versions.
 - Soroban protocol behavior, token issuer controls, and off-chain transaction construction remain external trust assumptions.
 
+## Supported versions
+
+| Version | Supported | Notes |
+| --- | --- | --- |
+| `0.1.0` | Yes | Current workspace version; internal review only, not production-ready (see [Status and scope](#status-and-scope)) |
+| `< 0.1.0` | No | No earlier releases are supported |
+
 ## Responsible disclosure
 
-Please report vulnerabilities privately to `aesdecodes@blocksmith-forge.com` rather than opening a public issue. Include the affected entrypoint, impact, and a minimal reproduction where possible. Do not include private keys or other secrets in a report.
+### Reporting a vulnerability
+
+Do not open a public issue or post exploit details publicly. Report vulnerabilities privately via the GitHub private security advisory form:
+
+- **GitHub private security advisory:** [Submit a private advisory](https://github.com/blocksmith-forge/blocksmith-forge-contracts/security/advisories/new)
+
+Include the affected entrypoint, impact, and a minimal reproduction where possible. Do not include private keys or other secrets in a report.
+
+For general support and Code of Conduct contacts, see the contact mapping in [SUPPORT.md](./SUPPORT.md#contact-mapping).
+
+### Response and disclosure timeline
+
+No response or disclosure durations have been approved yet. Maintainers must confirm and replace the `TODO` placeholders below:
+
+| Stage | Target timeline |
+| --- | --- |
+| Acknowledgement | `TODO` (to be approved by maintainers) |
+| Initial triage and severity assessment | `TODO` (to be approved by maintainers) |
+| Fix and coordinated disclosure | `TODO` (to be approved by maintainers) |
