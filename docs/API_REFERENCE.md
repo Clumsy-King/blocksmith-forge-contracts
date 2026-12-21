@@ -101,8 +101,8 @@ Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the pa
 
 ### Read-only queries
 
-- `get_pool_info()` — returns `PoolInfo` (token addresses, reserves, LP supply).
-- `get_liquidity_position(provider)` — returns `LiquidityPosition` (zero if no position).
+- `get_pool_info()` — returns `PoolInfo` (token addresses, per-token reserves, the nominal `total_liquidity` basis, and `lp_token_supply`). The fields are not interchangeable; see [Liquidity Accounting Fields](#liquidity-accounting-fields).
+- `get_liquidity_position(provider)` — returns `LiquidityPosition` (nominal `amount` and `lp_token_balance`, both zero if the provider has no position).
 - `get_admin()` — returns the current admin address or `AdminNotSet`.
 - `get_fee_rate()` — returns the current fee in bps (default: 30).
 - `get_paused()` — returns `true` if the pool is paused.
@@ -112,6 +112,24 @@ Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the pa
 ### `get_swap_quote`
 
 - `get_swap_quote(token_in, amount_in)` — read-only quote of the output a swap would return at the current reserves and fee rate. Requires no auth, writes no storage and does not extend TTLs. Errors: `InvalidAmount`, `NotInitialized`, `InvalidToken`, `InvalidReserve`, `InvalidFeeRate`, `InvalidOutput`, `ArithmeticOverflow`.
+
+## Liquidity Accounting Fields
+
+`PoolInfo` (from `get_pool_info`) and `LiquidityPosition` (from `get_liquidity_position`) carry three quantities that are not interchangeable. Two are a deposit ledger, one is redeemable.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `PoolInfo.reserve_a`, `PoolInfo.reserve_b` | `i128` | Current tracked reserves in raw units of that token, swap fees included. Withdrawals are paid from these balances. |
+| `PoolInfo.total_liquidity` | `i128` | Nominal deposit basis for the whole pool: every matched `used_a + used_b` deposited, minus `floor(total_liquidity * burned_shares / lp_token_supply)` on removal. Adds token A and token B raw units together. |
+| `PoolInfo.lp_token_supply` | `i128` | Total LP shares issued, including the permanently locked `MINIMUM_LIQUIDITY` (`1_000`). |
+| `LiquidityPosition.amount` | `i128` | That provider's nominal deposit basis: `used_a + used_b` per deposit, minus `floor(amount * burned_shares / lp_token_balance)` per withdrawal. `0` when the provider has no position. |
+| `LiquidityPosition.lp_token_balance` | `i128` | That provider's current LP shares. |
+
+- `add_liquidity` increases both basis fields by the matched amounts actually transferred in; `remove_liquidity` decreases them proportionally to burned shares; `swap_exact_tokens_for_tokens` leaves both unchanged, because the basis records deposits rather than current holdings.
+- `total_liquidity` is not TVL, not a redeemable amount, and not a share-price denominator: it sums two assets with independent decimals, ignores fee accrual, and retains basis for the locked `MINIMUM_LIQUIDITY` shares that no position owns.
+- A position's redeemable value is `floor(reserve_a * lp_token_balance / lp_token_supply)` and `floor(reserve_b * lp_token_balance / lp_token_supply)`, evaluated when the withdrawal executes.
+- Neither basis field is read by any entrypoint; they do not affect payouts, limits, fees, or authorization. Use `LiquidityEvent` emissions for deposit history.
+- See [Deposit-basis accounting](../ARCHITECTURE.md#deposit-basis-accounting) for the lifecycle rules and a worked example showing why summed provider amounts need not equal current reserves.
 
 ## Errors
 
