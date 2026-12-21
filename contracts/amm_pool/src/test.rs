@@ -8,7 +8,8 @@ use soroban_sdk::{
 use crate::errors::ContractError;
 use crate::math::{
     checked_add, checked_div, checked_mul, checked_sub, integer_sqrt, quote_deposit,
-    quote_swap_output, quote_withdrawal, DEFAULT_FEE_BPS, MAX_FEE_BPS, MINIMUM_LIQUIDITY,
+    quote_swap_output, quote_withdrawal, BPS_DENOMINATOR, DEFAULT_FEE_BPS, MAX_FEE_BPS,
+    MINIMUM_LIQUIDITY,
 };
 use crate::types::{
     FeeRateUpdatedEvent, InitializedEvent, LiquidityEvent, PoolDataKey, PoolInfo, SwapEvent,
@@ -996,6 +997,120 @@ fn test_math_unit_edge_cases() {
         Err(Ok(ContractError::InvalidAmount)
             .err()
             .unwrap_or(ContractError::InvalidAmount))
+    );
+}
+
+fn quote_pool(reserve_a: i128, reserve_b: i128, lp_token_supply: i128) -> PoolInfo {
+    let env = Env::default();
+    PoolInfo {
+        token_a: Address::generate(&env),
+        token_b: Address::generate(&env),
+        reserve_a,
+        reserve_b,
+        total_liquidity: 0,
+        lp_token_supply,
+    }
+}
+
+#[test]
+fn test_quote_deposit_near_i128_limits() {
+    // Initial deposit: `amount_a * amount_b` lands exactly on or just past i128::MAX.
+    let empty = quote_pool(0, 0, 0);
+    assert_eq!(
+        quote_deposit(&empty, 1 << 64, 1 << 63),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    let deposit = quote_deposit(&empty, 1 << 64, (1 << 63) - 1).unwrap();
+    assert_eq!(deposit.new_lp_supply, 13_043_817_825_332_782_211);
+    assert_eq!(
+        deposit.lp_tokens,
+        13_043_817_825_332_782_211 - MINIMUM_LIQUIDITY
+    );
+    let deposit = quote_deposit(&empty, i128::MAX, 1).unwrap();
+    assert_eq!(deposit.new_lp_supply, 13_043_817_825_332_782_212);
+
+    // Subsequent deposit: reserve matching overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(1, i128::MAX, 1_000), 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Subsequent deposit: share calculation overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(1_000, 1_000, i128::MAX), 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Subsequent deposit: the new LP supply overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(i128::MAX, i128::MAX, i128::MAX), 1, 1),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Products stay in range, but one share rounds down to zero.
+    assert_eq!(
+        quote_deposit(&quote_pool(i128::MAX, i128::MAX, i128::MAX - 1), 1, 1),
+        Err(ContractError::InsufficientLiquidity)
+    );
+    let half = i128::MAX / 2;
+    let deposit = quote_deposit(&quote_pool(half, half, half), 1, 1).unwrap();
+    assert_eq!(
+        (deposit.used_a, deposit.used_b, deposit.lp_tokens),
+        (1, 1, 1)
+    );
+    assert_eq!(deposit.new_lp_supply, half + 1);
+}
+
+#[test]
+fn test_quote_withdrawal_near_i128_limits() {
+    // `reserve * lp_token_amount` is 2^126 here and 2^127 below.
+    assert_eq!(
+        quote_withdrawal(1 << 63, 1 << 63, 1 << 64, 1 << 63),
+        Ok((1 << 62, 1 << 62))
+    );
+    assert_eq!(
+        quote_withdrawal(1 << 63, 1 << 63, 1 << 64, 1 << 64),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Only the token B product overflows.
+    assert_eq!(
+        quote_withdrawal(1, i128::MAX, 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    assert_eq!(
+        quote_withdrawal(i128::MAX, i128::MAX, i128::MAX, 1),
+        Ok((1, 1))
+    );
+}
+
+#[test]
+fn test_quote_swap_output_near_i128_limits() {
+    // `amount_in * (10_000 - fee)` overflows.
+    assert_eq!(
+        quote_swap_output(1_000, 1_000, i128::MAX / 9_970 + 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+
+    // `output_reserve * amount_in_with_fee` just fits, then just overflows.
+    let reserve = 1_000_000_000_000_000_000_000_000_000_000i128;
+    assert_eq!(quote_swap_output(reserve, reserve, 17_000, 30), Ok(16_948));
+    assert_eq!(
+        quote_swap_output(reserve, reserve, 17_100, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+
+    // `input_reserve * 10_000` overflows.
+    let max_scalable = i128::MAX / BPS_DENOMINATOR;
+    assert_eq!(
+        quote_swap_output(max_scalable + 1, 1_000, 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // The scaled reserve fits, but adding the fee-adjusted input overflows.
+    assert_eq!(
+        quote_swap_output(max_scalable, 1_000, 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Everything fits; the quote rounds down to zero output.
+    assert_eq!(
+        quote_swap_output(max_scalable - 1, 1_000, 1, 30),
+        Err(ContractError::InvalidOutput)
     );
 }
 
