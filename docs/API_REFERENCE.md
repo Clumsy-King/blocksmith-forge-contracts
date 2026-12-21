@@ -25,14 +25,62 @@ All mutation methods require authorization from the supplied actor/admin address
 ### `add_liquidity`
 
 ```text
+add_liquidity(provider, amount_a, amount_b, amount_a_min, amount_b_min, deadline) -> Result<i128, ContractError>
+```
 
+Deposits up to `(amount_a, amount_b)` from `provider` into the pool and mints LP shares. Returns the number of LP shares minted to `provider`.
 
-Deposits up to `(amount_a, amount_b)` from `provider` into the pool and mints LP shares. Returns the number of LP shares minted.
-
-- **Initial deposit**: both amounts are deposited in full; `MINIMUM_LIQUIDITY` (1,000) shares are permanently locked.
-- **Subsequent deposits**: the contract computes optimal matched amounts preserving the current reserve ratio and transfers only those matched amounts.
-- `amount_a_min` / `amount_b_min` are slippage guards on the matched amounts (must be ≥ 0).
-- `deadline` is an inclusive ledger sequence number; the transaction is rejected if `ledger > deadline`.
+- Parameters & units:
+    - `provider: Address` - liquidity provider (requires auth).
+    - `amount_a: i128` - maximum token A deposit offered in raw token units (`> 0`).
+    - `amount_b: i128` - maximum token B deposit offered in raw token units (`> 0`).
+    - `amount_a_min: i128` - minimum matched token A deposit in raw token units (`>= 0`).
+    - `amount_b_min: i128` - minimum matched token B deposit in raw token units (`>= 0`).
+    - `deadline: u32` - inclusive ledger sequence number.
+- Returns: `lp_tokens` in raw LP share units minted to `provider`.
+    - **Initial deposit** (`lp_token_supply == 0`): both offered amounts are used in full, `liquidity = floor(sqrt(amount_a * amount_b))`, `MINIMUM_LIQUIDITY` (`1_000`) shares are permanently locked in `lp_token_supply`, and the provider receives `lp_tokens = liquidity - 1_000`.
+    - **Subsequent deposit** (`lp_token_supply > 0`): the contract matches the offered amounts to the current reserve ratio without exceeding either offer. It first computes `optimal_b = ceil(amount_a * reserve_b / reserve_a)`. If `optimal_b <= amount_b`, matched amounts are `(used_a, used_b) = (amount_a, optimal_b)`; otherwise it computes `optimal_a = ceil(amount_b * reserve_a / reserve_b)` and uses `(used_a, used_b) = (optimal_a, amount_b)`. Only the matched amounts are transferred from `provider`. Minted shares are `lp_tokens = min(floor(used_a * lp_token_supply / reserve_a), floor(used_b * lp_token_supply / reserve_b))`.
+- Check order:
+    1. `provider.require_auth()`
+    2. `amount_a > 0` (`InvalidAmount`)
+    3. `amount_b > 0` (`InvalidAmount`)
+    4. `amount_a_min >= 0` (`InvalidAmount`)
+    5. `amount_b_min >= 0` (`InvalidAmount`)
+    6. `ledger <= deadline` (`DeadlineExpired`)
+    7. Pool not paused (`Paused`)
+    8. Reentrancy guard entry (`Reentrancy`)
+    9. Load `PoolInfo` (`NotInitialized`)
+    10. `quote_deposit` (`InvalidReserve`, `InvalidPoolRatio`, `InsufficientLiquidity`, `ArithmeticOverflow`)
+    11. `used_a >= amount_a_min && used_b >= amount_b_min` (`SlippageExceeded`)
+    12. Update reserves, `total_liquidity`, `lp_token_supply`, and the provider's `LiquidityPosition` (`ArithmeticOverflow`), write storage, and extend instance/persistent TTLs.
+    13. Transfer `used_a` of token A and then `used_b` of token B from `provider` to the pool, emit `liq_add`, release the reentrancy guard, and return `lp_tokens`.
+- Errors:
+    - `InvalidAmount` - `amount_a <= 0`, `amount_b <= 0`, `amount_a_min < 0`, or `amount_b_min < 0`.
+    - `DeadlineExpired` - the current ledger sequence is greater than `deadline`.
+    - `Paused` - liquidity additions are disabled while the pool is paused.
+    - `Reentrancy` - the temporary reentrancy guard is already set (for example, a reentrant call during a token transfer).
+    - `NotInitialized` - no `PoolInfo` is stored; the pool has not been initialized.
+    - `InvalidReserve` - inconsistent reserves: on an initial deposit (`lp_token_supply == 0`) `reserve_a != 0` or `reserve_b != 0`; on a subsequent deposit `reserve_a <= 0` or `reserve_b <= 0`.
+    - `InvalidPoolRatio` - ratio matching produces a non-positive matched amount (`optimal_b <= 0` or `optimal_a <= 0`); this is a defensive check under the positive input and reserve validation above.
+    - `InsufficientLiquidity` - an initial deposit yields `floor(sqrt(amount_a * amount_b)) <= MINIMUM_LIQUIDITY` (`1_000`), or a subsequent deposit computes `min(ratio_a, ratio_b) <= 0` LP shares.
+    - `SlippageExceeded` - the matched `used_a < amount_a_min` or `used_b < amount_b_min`.
+    - `ArithmeticOverflow` - a checked `i128` operation overflows while computing the initial product, ratio-matching products, share ratios, `new_lp_supply`, `deposit_sum`, updated reserves, `total_liquidity`, or provider position totals.
+    - Token transfer host failures (such as insufficient token balance or allowance) are not returned as `ContractError`; they fail the invocation and revert state.
+- Events: `LiquidityEvent` on topic (`symbol_short!("liq_add"), provider`) with `provider`, `token_a_amount` (`used_a`), `token_b_amount` (`used_b`), `lp_tokens`, and `is_add: true`. Emitted only after both token transfers succeed.
+- Worked example (verified by `test_add_liquidity_initial_and_subsequent_optimal_matching`):
+    - **First deposit**: Empty pool (`lp_token_supply = 0`, reserves `0 / 0`); `lp1` calls `add_liquidity(lp1, 100_000, 100_000, 0, 0, u32::MAX)`.
+        - `product = 100_000 * 100_000 = 10_000_000_000`
+        - `liquidity = floor(sqrt(10_000_000_000)) = 100_000`, which is `> 1_000`
+        - `lp_tokens = 100_000 - 1_000 = 99_000` (`1_000` permanently locked)
+        - Pool state after: reserves `100_000 / 100_000`, `lp_token_supply = 100_000`, `total_liquidity = 0 + (100_000 + 100_000) = 200_000`; `lp1` position `amount = 200_000`, `lp_token_balance = 99_000`.
+        - Event: `LiquidityEvent { provider: lp1, token_a_amount: 100_000, token_b_amount: 100_000, lp_tokens: 99_000, is_add: true }`. Returns `99_000`.
+    - **Subsequent deposit**: With reserves `100_000 / 100_000` and `lp_token_supply = 100_000`, `lp2` offers `amount_a = 40_000`, `amount_b = 90_000` with zero minimums.
+        - `optimal_b = ceil(40_000 * 100_000 / 100_000) = 40_000 <= 90_000`, so matched amounts are `(used_a, used_b) = (40_000, 40_000)`; the unused `50_000` of token B stays with `lp2`.
+        - `ratio_a = floor(40_000 * 100_000 / 100_000) = 40_000`
+        - `ratio_b = floor(40_000 * 100_000 / 100_000) = 40_000`
+        - `lp_tokens = min(40_000, 40_000) = 40_000`
+        - Pool state after: reserves `140_000 / 140_000`, `lp_token_supply = 140_000`, `total_liquidity = 200_000 + 80_000 = 280_000`, and `lp2` has `40_000` LP shares.
+        - Event: `LiquidityEvent { provider: lp2, token_a_amount: 40_000, token_b_amount: 40_000, lp_tokens: 40_000, is_add: true }`. Returns `40_000`.
 
 ### `remove_liquidity`
 
