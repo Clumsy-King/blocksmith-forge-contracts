@@ -34,6 +34,12 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
 | `invalid` | The report does not describe an actionable issue. |
 | `wontfix` | Maintainers have declined the change. |
 
+The stale workflow (`.github/workflows/stale.yml`) marks issues stale after 90
+days without activity and closes them 30 days later. Issues labelled `pinned`,
+`security`, `help wanted` or `good first issue` are exempt, so open invitations
+to contributors are not closed for inactivity. A manual run of the workflow
+defaults to `debug-only`, which only logs what it would do.
+
 ## Development Workflow
 
 1. Fork the repository and create a branch from `main` (e.g., `fix/swap-rounding`, `feat/factory`).
