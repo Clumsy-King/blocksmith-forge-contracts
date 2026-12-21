@@ -130,11 +130,68 @@ jobs:
   benchmark:
     name: Contract Benchmarks
     runs-on: ubuntu-latest
+    env:
+      BENCHMARK_ARTIFACT_DIR: target/benchmark-report
+      BENCHMARK_REPORT_PATH: target/benchmark-report/benchmark-report.md
+      BENCHMARK_OUTPUT_PATH: target/benchmark-report/benchmark-output.txt
+      BENCHMARK_METADATA_PATH: target/benchmark-report/metadata.json
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p amm_pool --test benchmark --locked -- --ignored --nocapture
+      - name: Run contract benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_ARTIFACT_DIR"
+          cargo test -p amm_pool --test benchmark --locked -- --ignored --nocapture \
+            | tee "$BENCHMARK_OUTPUT_PATH"
+      - name: Verify benchmark output and record run metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s "$BENCHMARK_REPORT_PATH" ]; then
+            echo "::error::Expected benchmark report is missing or empty at $BENCHMARK_REPORT_PATH"
+            exit 1
+          fi
+          if [ ! -s "$BENCHMARK_OUTPUT_PATH" ]; then
+            echo "::error::Expected benchmark stdout log is missing or empty at $BENCHMARK_OUTPUT_PATH"
+            exit 1
+          fi
+          if ! git diff --exit-code -- docs/BENCHMARKS.md; then
+            echo "::error::Tracked docs/BENCHMARKS.md was modified during CI benchmark run"
+            exit 1
+          fi
+          RUSTC_VERSION=$(rustc --version)
+          CARGO_VERSION=$(cargo --version)
+          TIMESTAMP_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat <<EOF > "$BENCHMARK_METADATA_PATH"
+          {
+            "workflow": "${GITHUB_WORKFLOW}",
+            "job": "${GITHUB_JOB}",
+            "run_id": "${GITHUB_RUN_ID}",
+            "run_number": "${GITHUB_RUN_NUMBER}",
+            "run_attempt": "${GITHUB_RUN_ATTEMPT}",
+            "event_name": "${GITHUB_EVENT_NAME}",
+            "ref_name": "${GITHUB_REF_NAME}",
+            "sha": "${GITHUB_SHA}",
+            "runner_os": "${RUNNER_OS}",
+            "runner_arch": "${RUNNER_ARCH}",
+            "rustc_version": "${RUSTC_VERSION}",
+            "cargo_version": "${CARGO_VERSION}",
+            "timestamp_utc": "${TIMESTAMP_UTC}"
+          }
+          EOF
+          if [ ! -s "$BENCHMARK_METADATA_PATH" ]; then
+            echo "::error::Expected benchmark metadata is missing or empty at $BENCHMARK_METADATA_PATH"
+            exit 1
+          fi
+      - name: Upload benchmark report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-report
+          path: ${{ env.BENCHMARK_ARTIFACT_DIR }}
+          if-no-files-found: error
 
   docs:
     name: Docs Lint & Links
