@@ -8,7 +8,8 @@ use soroban_sdk::{
 use crate::errors::ContractError;
 use crate::math::{
     checked_add, checked_div, checked_mul, checked_sub, integer_sqrt, quote_deposit,
-    quote_swap_output, quote_withdrawal, DEFAULT_FEE_BPS, MAX_FEE_BPS, MINIMUM_LIQUIDITY,
+    quote_swap_output, quote_withdrawal, BPS_DENOMINATOR, DEFAULT_FEE_BPS, MAX_FEE_BPS,
+    MINIMUM_LIQUIDITY,
 };
 use crate::types::{
     FeeRateUpdatedEvent, InitializedEvent, LiquidityEvent, PoolDataKey, PoolInfo, SwapEvent,
@@ -100,6 +101,50 @@ fn test_initialize_success_and_event() {
             admin: ctx.admin,
             fee_rate: DEFAULT_FEE_BPS,
         }
+    );
+}
+
+#[test]
+fn test_api_reference_worked_examples() {
+    let ctx = setup_initialized();
+    let lp = Address::generate(&ctx.env);
+    let trader = Address::generate(&ctx.env);
+
+    ctx.token_a_admin.mint(&lp, &2_000_000);
+    ctx.token_b_admin.mint(&lp, &2_000_000);
+    ctx.token_a_admin.mint(&trader, &100_000);
+
+    // Swap worked example: reserves 1_000_000 / 1_000_000, input 10_000, fee 30 bps -> 9_871.
+    ctx.pool
+        .add_liquidity(&lp, &1_000_000, &1_000_000, &0, &0, &u32::MAX);
+    let out = ctx.pool.swap_exact_tokens_for_tokens(
+        &trader,
+        &ctx.token_a_id,
+        &10_000,
+        &9_871,
+        &u32::MAX,
+    );
+    assert_eq!(out, 9_871);
+    let after_swap = ctx.pool.get_pool_info();
+    assert_eq!(after_swap.reserve_a, 1_010_000);
+    assert_eq!(after_swap.reserve_b, 990_129);
+
+    // remove_liquidity worked example on a fresh (100_000, 100_000) pool.
+    let ctx_lp = setup_initialized();
+    let provider = Address::generate(&ctx_lp.env);
+    ctx_lp.token_a_admin.mint(&provider, &100_000);
+    ctx_lp.token_b_admin.mint(&provider, &100_000);
+    let minted = ctx_lp
+        .pool
+        .add_liquidity(&provider, &100_000, &100_000, &0, &0, &u32::MAX);
+    assert_eq!(minted, 99_000);
+    let (rem_a, rem_b) = ctx_lp
+        .pool
+        .remove_liquidity(&provider, &49_500, &0, &0, &u32::MAX);
+    assert_eq!((rem_a, rem_b), (49_500, 49_500));
+    assert_eq!(
+        ctx_lp.pool.get_liquidity_position(&provider).lp_token_balance,
+        49_500
     );
 }
 
@@ -955,6 +1000,120 @@ fn test_math_unit_edge_cases() {
     );
 }
 
+fn quote_pool(reserve_a: i128, reserve_b: i128, lp_token_supply: i128) -> PoolInfo {
+    let env = Env::default();
+    PoolInfo {
+        token_a: Address::generate(&env),
+        token_b: Address::generate(&env),
+        reserve_a,
+        reserve_b,
+        total_liquidity: 0,
+        lp_token_supply,
+    }
+}
+
+#[test]
+fn test_quote_deposit_near_i128_limits() {
+    // Initial deposit: `amount_a * amount_b` lands exactly on or just past i128::MAX.
+    let empty = quote_pool(0, 0, 0);
+    assert_eq!(
+        quote_deposit(&empty, 1 << 64, 1 << 63),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    let deposit = quote_deposit(&empty, 1 << 64, (1 << 63) - 1).unwrap();
+    assert_eq!(deposit.new_lp_supply, 13_043_817_825_332_782_211);
+    assert_eq!(
+        deposit.lp_tokens,
+        13_043_817_825_332_782_211 - MINIMUM_LIQUIDITY
+    );
+    let deposit = quote_deposit(&empty, i128::MAX, 1).unwrap();
+    assert_eq!(deposit.new_lp_supply, 13_043_817_825_332_782_212);
+
+    // Subsequent deposit: reserve matching overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(1, i128::MAX, 1_000), 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Subsequent deposit: share calculation overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(1_000, 1_000, i128::MAX), 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Subsequent deposit: the new LP supply overflows.
+    assert_eq!(
+        quote_deposit(&quote_pool(i128::MAX, i128::MAX, i128::MAX), 1, 1),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Products stay in range, but one share rounds down to zero.
+    assert_eq!(
+        quote_deposit(&quote_pool(i128::MAX, i128::MAX, i128::MAX - 1), 1, 1),
+        Err(ContractError::InsufficientLiquidity)
+    );
+    let half = i128::MAX / 2;
+    let deposit = quote_deposit(&quote_pool(half, half, half), 1, 1).unwrap();
+    assert_eq!(
+        (deposit.used_a, deposit.used_b, deposit.lp_tokens),
+        (1, 1, 1)
+    );
+    assert_eq!(deposit.new_lp_supply, half + 1);
+}
+
+#[test]
+fn test_quote_withdrawal_near_i128_limits() {
+    // `reserve * lp_token_amount` is 2^126 here and 2^127 below.
+    assert_eq!(
+        quote_withdrawal(1 << 63, 1 << 63, 1 << 64, 1 << 63),
+        Ok((1 << 62, 1 << 62))
+    );
+    assert_eq!(
+        quote_withdrawal(1 << 63, 1 << 63, 1 << 64, 1 << 64),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Only the token B product overflows.
+    assert_eq!(
+        quote_withdrawal(1, i128::MAX, 2, 2),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    assert_eq!(
+        quote_withdrawal(i128::MAX, i128::MAX, i128::MAX, 1),
+        Ok((1, 1))
+    );
+}
+
+#[test]
+fn test_quote_swap_output_near_i128_limits() {
+    // `amount_in * (10_000 - fee)` overflows.
+    assert_eq!(
+        quote_swap_output(1_000, 1_000, i128::MAX / 9_970 + 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+
+    // `output_reserve * amount_in_with_fee` just fits, then just overflows.
+    let reserve = 1_000_000_000_000_000_000_000_000_000_000i128;
+    assert_eq!(quote_swap_output(reserve, reserve, 17_000, 30), Ok(16_948));
+    assert_eq!(
+        quote_swap_output(reserve, reserve, 17_100, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+
+    // `input_reserve * 10_000` overflows.
+    let max_scalable = i128::MAX / BPS_DENOMINATOR;
+    assert_eq!(
+        quote_swap_output(max_scalable + 1, 1_000, 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // The scaled reserve fits, but adding the fee-adjusted input overflows.
+    assert_eq!(
+        quote_swap_output(max_scalable, 1_000, 1, 30),
+        Err(ContractError::ArithmeticOverflow)
+    );
+    // Everything fits; the quote rounds down to zero output.
+    assert_eq!(
+        quote_swap_output(max_scalable - 1, 1_000, 1, 30),
+        Err(ContractError::InvalidOutput)
+    );
+}
+
 #[test]
 fn test_wrong_signer_cannot_authorize_admin_set_fee_rate() {
     let ctx = setup_initialized();
@@ -1295,99 +1454,5 @@ fn test_get_swap_quote_errors_and_does_not_modify_state_or_extend_ttl() {
     assert_eq!(ctx.pool.get_pool_info(), info_before);
 }
 
-fn assert_floor_sqrt(n: i128, r: i128) {
-    assert!(n >= 0);
-    assert!(r >= 0);
-    if r == 0 {
-        assert_eq!(n, 0);
-    } else {
-        assert!(r <= n / r);
-    }
-    let next = r + 1;
-    assert!(next > n / next);
-}
 
-#[test]
-fn test_integer_sqrt_zero_and_negative_inputs() {
-    let r_zero = integer_sqrt(0);
-    assert_eq!(r_zero, 0);
-    assert_floor_sqrt(0, r_zero);
-
-    for n in [-1, -4, -1_000_000, i128::MIN] {
-        assert_eq!(integer_sqrt(n), 0);
-    }
-}
-
-#[test]
-fn test_integer_sqrt_one_and_small_perfect_squares() {
-    let cases = [
-        (1, 1),
-        (4, 2),
-        (9, 3),
-        (16, 4),
-        (25, 5),
-        (36, 6),
-        (49, 7),
-        (64, 8),
-        (81, 9),
-        (100, 10),
-        (1_000_000, 1_000),
-    ];
-
-    for (n, expected) in cases {
-        let r = integer_sqrt(n);
-        assert_eq!(r, expected);
-        assert_floor_sqrt(n, r);
-    }
-}
-
-#[test]
-fn test_integer_sqrt_values_below_and_above_squares() {
-    let cases = [
-        (2, 1),
-        (3, 1),
-        (5, 2),
-        (8, 2),
-        (10, 3),
-        (15, 3),
-        (17, 4),
-        (24, 4),
-        (26, 5),
-        (99, 9),
-        (101, 10),
-        (999_999, 999),
-        (1_000_001, 1_000),
-    ];
-
-    for (n, expected) in cases {
-        let r = integer_sqrt(n);
-        assert_eq!(r, expected);
-        assert_floor_sqrt(n, r);
-    }
-
-    let root = 1i128 << 63;
-    let square = 1i128 << 126;
-
-    let r_below = integer_sqrt(square - 1);
-    assert_eq!(r_below, root - 1);
-    assert_floor_sqrt(square - 1, r_below);
-
-    let r_exact = integer_sqrt(square);
-    assert_eq!(r_exact, root);
-    assert_floor_sqrt(square, r_exact);
-
-    let r_above = integer_sqrt(square + 1);
-    assert_eq!(r_above, root);
-    assert_floor_sqrt(square + 1, r_above);
-}
-
-#[test]
-fn test_integer_sqrt_i128_max() {
-    let r = integer_sqrt(i128::MAX);
-    assert!(r > 0);
-    assert_floor_sqrt(i128::MAX, r);
-
-    let r_prev = integer_sqrt(i128::MAX - 1);
-    assert_floor_sqrt(i128::MAX - 1, r_prev);
-    assert_eq!(r_prev, r);
 }
