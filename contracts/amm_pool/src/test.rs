@@ -1452,7 +1452,210 @@ fn test_get_swap_quote_errors_and_does_not_modify_state_or_extend_ttl() {
         .as_contract(&ctx.pool_id, || ctx.env.storage().instance().get_ttl());
     assert_eq!(ttl_after, ttl_before);
     assert_eq!(ctx.pool.get_pool_info(), info_before);
-}
+#[test]
+fn test_event_topics_and_payloads_compatibility() {
+    let ctx = setup();
+    let new_admin = Address::generate(&ctx.env);
+    let lp = Address::generate(&ctx.env);
+    let trader = Address::generate(&ctx.env);
 
+    ctx.token_a_admin.mint(&lp, &500_000);
+    ctx.token_b_admin.mint(&lp, &500_000);
+    ctx.token_a_admin.mint(&trader, &50_000);
+
+    // 1. init
+    ctx.pool.initialize(&ctx.token_a_id, &ctx.token_b_id, &ctx.admin);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 4);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "init"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), ctx.admin);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(2).unwrap()).unwrap(), ctx.token_a_id);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(3).unwrap()).unwrap(), ctx.token_b_id);
+    assert_eq!(
+        InitializedEvent::try_from_val(&ctx.env, &data).unwrap(),
+        InitializedEvent {
+            token_a: ctx.token_a_id.clone(),
+            token_b: ctx.token_b_id.clone(),
+            admin: ctx.admin.clone(),
+            fee_rate: DEFAULT_FEE_BPS,
+        }
+    );
+
+    // 2. fee_upd (success + failed call emits no pool event)
+    let before_len = ctx.env.events().all().len();
+    assert_eq!(
+        ctx.pool.try_set_fee_rate(&ctx.admin, &(MAX_FEE_BPS + 1)),
+        Err(Ok(ContractError::InvalidFeeRate))
+    );
+    let after_fail_pool_events = ctx
+        .env
+        .events()
+        .all()
+        .iter()
+        .skip(before_len as usize)
+        .filter(|(c, _, _)| *c == ctx.pool_id)
+        .count();
+    assert_eq!(after_fail_pool_events, 0);
+
+    ctx.pool.set_fee_rate(&ctx.admin, &100);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 2);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "fee_upd"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), ctx.admin);
+    assert_eq!(
+        FeeRateUpdatedEvent::try_from_val(&ctx.env, &data).unwrap(),
+        FeeRateUpdatedEvent {
+            admin: ctx.admin.clone(),
+            old_fee_rate: DEFAULT_FEE_BPS,
+            new_fee_rate: 100,
+        }
+    );
+
+    // 3. adm_prop & adm_acc
+    ctx.pool.propose_admin(&ctx.admin, &new_admin);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 3);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "adm_prop"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), ctx.admin);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(2).unwrap()).unwrap(), new_admin);
+    assert_eq!(
+        crate::types::AdminEvent::try_from_val(&ctx.env, &data).unwrap(),
+        crate::types::AdminEvent {
+            admin: ctx.admin.clone(),
+            new_admin: new_admin.clone(),
+            proposed: true,
+        }
+    );
+
+    ctx.pool.accept_admin(&new_admin);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 3);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "adm_acc"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), ctx.admin);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(2).unwrap()).unwrap(), new_admin);
+    assert_eq!(
+        crate::types::AdminEvent::try_from_val(&ctx.env, &data).unwrap(),
+        crate::types::AdminEvent {
+            admin: ctx.admin.clone(),
+            new_admin: new_admin.clone(),
+            proposed: false,
+        }
+    );
+
+    // 4. pause (true & false)
+    ctx.pool.pause(&new_admin);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 2);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "pause"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), new_admin);
+    assert_eq!(
+        crate::types::PauseEvent::try_from_val(&ctx.env, &data).unwrap(),
+        crate::types::PauseEvent { admin: new_admin.clone(), paused: true }
+    );
+
+    // Failed swap while paused emits no pool events.
+    let before_len = ctx.env.events().all().len();
+    assert_eq!(
+        ctx.pool.try_swap_exact_tokens_for_tokens(
+            &trader,
+            &ctx.token_a_id,
+            &1_000,
+            &0,
+            &u32::MAX,
+        ),
+        Err(Ok(ContractError::Paused))
+    );
+    let after_fail_pool_events = ctx
+        .env
+        .events()
+        .all()
+        .iter()
+        .skip(before_len as usize)
+        .filter(|(c, _, _)| *c == ctx.pool_id)
+        .count();
+    assert_eq!(after_fail_pool_events, 0);
+
+    ctx.pool.unpause(&new_admin);
+    let events = ctx.env.events().all();
+    let (_, topics, data) = events.last().unwrap();
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "pause"));
+    assert_eq!(
+        crate::types::PauseEvent::try_from_val(&ctx.env, &data).unwrap(),
+        crate::types::PauseEvent { admin: new_admin.clone(), paused: false }
+    );
+
+    // 5. liq_add
+    let minted = ctx
+        .pool
+        .add_liquidity(&lp, &200_000, &200_000, &0, &0, &u32::MAX);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 2);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "liq_add"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), lp);
+    let liq_add = LiquidityEvent::try_from_val(&ctx.env, &data).unwrap();
+    assert_eq!(liq_add.provider, lp);
+    assert_eq!(liq_add.lp_tokens, minted);
+    assert!(liq_add.token_a_amount > 0 && liq_add.token_b_amount > 0 && liq_add.is_add);
+
+    // 6. swap
+    let amount_out = ctx.pool.swap_exact_tokens_for_tokens(
+        &trader,
+        &ctx.token_a_id,
+        &10_000,
+        &1,
+        &u32::MAX,
+    );
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 4);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "swap"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), trader);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(2).unwrap()).unwrap(), ctx.token_a_id);
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(3).unwrap()).unwrap(), ctx.token_b_id);
+    assert_eq!(
+        SwapEvent::try_from_val(&ctx.env, &data).unwrap(),
+        SwapEvent {
+            trader,
+            token_in: ctx.token_a_id,
+            amount_in: 10_000,
+            token_out: ctx.token_b_id,
+            amount_out,
+        }
+    );
+
+    // 7. liq_rem
+    let (out_a, out_b) = ctx
+        .pool
+        .remove_liquidity(&lp, &(minted / 2), &0, &0, &u32::MAX);
+    let events = ctx.env.events().all();
+    let (contract, topics, data) = events.last().unwrap();
+    assert_eq!(contract, ctx.pool_id);
+    assert_eq!(topics.len(), 2);
+    assert_eq!(Symbol::try_from_val(&ctx.env, &topics.get(0).unwrap()).unwrap(), Symbol::new(&ctx.env, "liq_rem"));
+    assert_eq!(Address::try_from_val(&ctx.env, &topics.get(1).unwrap()).unwrap(), lp);
+    assert_eq!(
+        LiquidityEvent::try_from_val(&ctx.env, &data).unwrap(),
+        LiquidityEvent {
+            provider: lp,
+            token_a_amount: out_a,
+            token_b_amount: out_b,
+            lp_tokens: minted / 2,
+            is_add: false,
+        }
+    );
+}
 
 }
