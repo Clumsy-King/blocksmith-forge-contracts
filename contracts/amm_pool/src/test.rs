@@ -104,6 +104,50 @@ fn test_initialize_success_and_event() {
 }
 
 #[test]
+fn test_api_reference_worked_examples() {
+    let ctx = setup_initialized();
+    let lp = Address::generate(&ctx.env);
+    let trader = Address::generate(&ctx.env);
+
+    ctx.token_a_admin.mint(&lp, &2_000_000);
+    ctx.token_b_admin.mint(&lp, &2_000_000);
+    ctx.token_a_admin.mint(&trader, &100_000);
+
+    // Swap worked example: reserves 1_000_000 / 1_000_000, input 10_000, fee 30 bps -> 9_871.
+    ctx.pool
+        .add_liquidity(&lp, &1_000_000, &1_000_000, &0, &0, &u32::MAX);
+    let out = ctx.pool.swap_exact_tokens_for_tokens(
+        &trader,
+        &ctx.token_a_id,
+        &10_000,
+        &9_871,
+        &u32::MAX,
+    );
+    assert_eq!(out, 9_871);
+    let after_swap = ctx.pool.get_pool_info();
+    assert_eq!(after_swap.reserve_a, 1_010_000);
+    assert_eq!(after_swap.reserve_b, 990_129);
+
+    // remove_liquidity worked example on a fresh (100_000, 100_000) pool.
+    let ctx_lp = setup_initialized();
+    let provider = Address::generate(&ctx_lp.env);
+    ctx_lp.token_a_admin.mint(&provider, &100_000);
+    ctx_lp.token_b_admin.mint(&provider, &100_000);
+    let minted = ctx_lp
+        .pool
+        .add_liquidity(&provider, &100_000, &100_000, &0, &0, &u32::MAX);
+    assert_eq!(minted, 99_000);
+    let (rem_a, rem_b) = ctx_lp
+        .pool
+        .remove_liquidity(&provider, &49_500, &0, &0, &u32::MAX);
+    assert_eq!((rem_a, rem_b), (49_500, 49_500));
+    assert_eq!(
+        ctx_lp.pool.get_liquidity_position(&provider).lp_token_balance,
+        49_500
+    );
+}
+
+#[test]
 fn test_initialize_rejects_double_init_and_identical_pair() {
     let ctx = setup();
     let dup_err = ctx

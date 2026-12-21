@@ -37,24 +37,67 @@ Deposits up to `(amount_a, amount_b)` from `provider` into the pool and mints LP
 ### `remove_liquidity`
 
 ```text
-remove_liquidity(provider, lp_token_amount, amount_a_min, amount_b_min, deadline) -> (i128, i128)
+remove_liquidity(provider, lp_token_amount, amount_a_min, amount_b_min, deadline) -> Result<(i128, i128), ContractError>
 ```
 
 Burns `lp_token_amount` LP shares from `provider` and returns proportional `(amount_a, amount_b)`.
 
-- Withdrawals are permitted even while the pool is paused.
-- `amount_a_min` / `amount_b_min` are slippage guards; `deadline` is an inclusive ledger sequence.
+- Parameters & units:
+    - `provider: Address` - LP share owner (requires auth).
+    - `lp_token_amount: i128` - LP shares to burn in raw share units (`> 0`).
+    - `amount_a_min: i128` - minimum token_a payout in raw token units (`>= 0`).
+    - `amount_b_min: i128` - minimum token_b payout in raw token units (`>= 0`).
+    - `deadline: u32` - inclusive ledger sequence number.
+- Returns: `(amount_a, amount_b)` in raw token units (both rounded down via `quote_withdrawal`).
+- Check order:
+    1. `provider.require_auth()`
+    2. `lp_token_amount > 0` (`InvalidAmount`)
+    3. `amount_a_min >= 0` and `amount_b_min >= 0` (`InvalidAmount`)
+    4. `ledger <= deadline` (`DeadlineExpired`)
+    5. Reentrancy guard entry (`Reentrancy`)
+    6. Load `PoolInfo` (`NotInitialized`)
+    7. Load provider `LiquidityPosition` (`NoLiquidityPosition`)
+    8. `position.lp_token_balance >= lp_token_amount` (`InsufficientLpBalance`)
+    9. `quote_withdrawal` (`InvalidReserve`, `ArithmeticOverflow`, `DivisionByZero`, `AmountOutTooSmall`)
+    10. `amount_a >= amount_a_min && amount_b >= amount_b_min` (`SlippageExceeded`)
+    11. Proportional basis calculations (`ArithmeticOverflow`, `DivisionByZero`), storage updates, TTL extension, token transfers, event emission, reentrancy guard exit.
+- Errors: `InvalidAmount`, `DeadlineExpired`, `Reentrancy`, `NotInitialized`, `NoLiquidityPosition`, `InsufficientLpBalance`, `InvalidReserve`, `ArithmeticOverflow`, `DivisionByZero`, `AmountOutTooSmall`, `SlippageExceeded`.
+- Events: `LiquidityEvent` on topic (`symbol_short!("liq_rem"), provider`) with `provider`, `token_a_amount`, `token_b_amount`, `lp_tokens`, `is_add: false`.
+- Worked example: Pool initialized with `(100_000, 100_000)` (`lp_token_supply = 100_000`, `lp1` holds `99_000` shares after `MINIMUM_LIQUIDITY = 1_000` lock). Burning `49_500` shares with `min = (0, 0)` returns `(49_500, 49_500)` and leaves `lp1` with `49_500` shares (`pool.lp_token_supply = 50_500`).
 
 ### `swap_exact_tokens_for_tokens`
 
 ```text
-swap_exact_tokens_for_tokens(trader, token_in, amount_in, amount_out_min, deadline) -> i128
+swap_exact_tokens_for_tokens(trader, token_in, amount_in, amount_out_min, deadline) -> Result<i128, ContractError>
 ```
 
-Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the paired token. Returns the output amount.
+Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the paired token. Returns the `amount_out`.
 
-- Fees remain in the pool reserves, accruing to liquidity providers.
-- `amount_out_min` must be ≥ 0; `deadline` is an inclusive ledger sequence.
+- Parameters & units:
+    - `trader: Address` - swapper (requires auth).
+    - `token_in: Address` - must match either `token_a` or `token_b`.
+    - `amount_in: i128` - exact input in raw token units (`> 0`).
+    - `amount_out_min: i128` - minimum output in raw token units (`>= 0`).
+    - `deadline: u32` - inclusive ledger sequence number.
+- Returns: `amount_out` in raw token units (rounded down via `quote_swap_output`).
+- Check order:
+    1. `trader.require_auth()`
+    2. `amount_in > 0` (`InvalidAmount`)
+    3. `amount_out_min >= 0` (`InvalidAmount`)
+    4. `ledger <= deadline` (`DeadlineExpired`)
+    5. Pool not paused (`Paused`)
+    6. Reentrancy guard entry (`Reentrancy`)
+    7. Load `PoolInfo` (`NotInitialized`)
+    8. Match `token_in` against `token_a` / `token_b` (`InvalidToken`)
+    9. `quote_swap_output` (`InvalidReserve`, `InvalidFeeRate`, `ArithmeticOverflow`, `DivisionByZero`, `InvalidAmount`, `InvalidOutput`)
+    10. `amount_out >= amount_out_min` (`SlippageExceeded`)
+    11. Reserve updates (`ArithmeticOverflow`), storage write, TTL extension, token transfers, event emission, reentrancy guard exit.
+- Errors: `InvalidAmount`, `DeadlineExpired`, `Paused`, `Reentrancy`, `NotInitialized`, `InvalidToken`, `InvalidReserve`, `InvalidFeeRate`, `ArithmeticOverflow`, `DivisionByZero`, `InvalidOutput`, `SlippageExceeded`.
+- Events: `SwapEvent` on topic `(symbol_short!("swap"), trader, token_in, token_out)` with `trader`, `token_in`, `amount_in`, `token_out`, `amount_out`.
+- Worked example: Reserves `1_000_000` / `1_000_000`, `amount_in = 10_000`, fee `30` bps (`9_970 / 10_000` retained):
+    - `amount_in_with_fee = 10_000 * 9_970 = 99_700_000`
+    - `amount_out = floor((1_000_000 * 99_700_000) / (1_000_000 * 10_000 + 99_700_000)) = 9_871`
+    - Post-swap reserves: `1_010_000` / `990_129`.
 
 ### Read-only queries
 
