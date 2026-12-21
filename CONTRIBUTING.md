@@ -14,6 +14,11 @@ assignment without a linked PR, maintainers may release the claim. If you need
 more time, post a progress update and request an extension before then. Link
 your PR by putting `Closes #N` in its description for each issue it resolves.
 
+The canonical list of labels (name, colour, description) lives in
+[`.github/labels.yml`](.github/labels.yml). Prefer those names on issues and PRs;
+PR path labels are applied by [`.github/labeler.yml`](.github/labeler.yml).
+
+
 | Label | Meaning |
 | --- | --- |
 | `good first issue` | A scoped task suitable for a first contribution. |
@@ -22,6 +27,7 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
 | `enhancement` | New functionality or an improvement. |
 | `documentation`, `docs` | Guides, examples or reference documentation. |
 | `tests` | Test coverage or test infrastructure. |
+| `scripts` | Changes under `scripts/`. |
 | `ci` | Continuous integration and automated checks. |
 | `security` | Security review or hardening. Follow SECURITY.md for private reports. |
 | `dependencies` | Dependency changes. |
