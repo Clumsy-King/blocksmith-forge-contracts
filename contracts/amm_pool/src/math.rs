@@ -323,3 +323,228 @@ fn div_ceil(numerator: i128, denominator: i128) -> Result<i128, ContractError> {
         checked_add(quotient, 1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, Address, Env};
+
+    fn make_pool(env: &Env, reserve_a: i128, reserve_b: i128, lp_token_supply: i128) -> PoolInfo {
+        PoolInfo {
+            token_a: Address::generate(env),
+            token_b: Address::generate(env),
+            reserve_a,
+            reserve_b,
+            total_liquidity: lp_token_supply,
+            lp_token_supply,
+        }
+    }
+
+    #[test]
+    fn test_div_ceil_table() {
+        let cases: &[(&str, i128, i128, Result<i128, ContractError>)] = &[
+            ("zero numerator", 0, 7, Ok(0)),
+            ("exact unit", 1, 1, Ok(1)),
+            ("exact divisibility", 21, 7, Ok(3)),
+            ("smallest non-zero quotient", 1, 1_000, Ok(1)),
+            ("remainder by one", 8, 7, Ok(2)),
+            ("remainder by one larger", 22, 7, Ok(4)),
+            ("remainder d minus one", 13, 7, Ok(2)),
+            ("coprime small", 5, 3, Ok(2)),
+            ("division by zero", 5, 0, Err(ContractError::DivisionByZero)),
+        ];
+
+        for &(label, numerator, denominator, expected) in cases {
+            assert_eq!(
+                div_ceil(numerator, denominator),
+                expected,
+                "case '{label}' failed for div_ceil({numerator}, {denominator})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_compute_optimal_amounts_table() {
+        let cases: &[(&str, i128, i128, i128, i128, Result<(i128, i128), ContractError>)] = &[
+            // Token A limiting (optimal_b <= amount_b)
+            ("a-limiting exact divisibility", 6, 20, 3, 5, Ok((6, 10))),
+            ("a-limiting exact tight match", 3, 5, 3, 5, Ok((3, 5))),
+            ("a-limiting remainder by one", 2, 10, 7, 4, Ok((2, 2))),
+            ("a-limiting smallest valid matched b=1", 1, 10, 7, 1, Ok((1, 1))),
+            ("a-limiting coprime tight boundary", 2, 2, 3, 2, Ok((2, 2))),
+            // Token B limiting (optimal_b > amount_b)
+            ("b-limiting exact divisibility", 20, 10, 3, 5, Ok((6, 10))),
+            ("b-limiting remainder by one", 10, 2, 4, 7, Ok((2, 2))),
+            ("b-limiting smallest valid matched a=1", 10, 1, 1, 7, Ok((1, 1))),
+            ("b-limiting coprime rounds up to amount_a", 2, 3, 3, 5, Ok((2, 3))),
+            ("b-limiting coprime strict reduction", 5, 2, 7, 3, Ok((5, 2))),
+            ("b-limiting coprime reduces a", 10, 2, 7, 3, Ok((5, 2))),
+            // Zero/invalid matched amount branches
+            ("zero optimal_b rejected", 0, 5, 3, 5, Err(ContractError::InvalidPoolRatio)),
+            ("zero optimal_a rejected", 5, 0, 3, 5, Err(ContractError::InvalidPoolRatio)),
+        ];
+
+        for &(label, amount_a, amount_b, reserve_a, reserve_b, expected) in cases {
+            let result = compute_optimal_amounts(amount_a, amount_b, reserve_a, reserve_b);
+            assert_eq!(
+                result, expected,
+                "case '{label}' failed for compute_optimal_amounts({amount_a}, {amount_b}, {reserve_a}, {reserve_b})"
+            );
+            if let Ok((used_a, used_b)) = result {
+                assert!(used_a > 0 && used_a <= amount_a, "case '{label}': used_a out of bounds");
+                assert!(used_b > 0 && used_b <= amount_b, "case '{label}': used_b out of bounds");
+            }
+        }
+    }
+
+    #[test]
+    fn test_quote_deposit_rounding_table() {
+        let env = Env::default();
+
+        // (label, reserve_a, reserve_b, lp_supply, amount_a, amount_b, expected)
+        let cases: &[(
+            &str,
+            i128,
+            i128,
+            i128,
+            i128,
+            i128,
+            Result<(i128, i128, i128), ContractError>,
+        )] = &[
+            // Exact divisibility: both ratios match cleanly
+            ("exact a-limiting", 3, 5, 15, 6, 20, Ok((6, 10, 30))),
+            ("exact b-limiting", 3, 5, 15, 20, 10, Ok((6, 10, 30))),
+            // Remainder-by-one on ceiling division, floor on minted shares
+            ("rem-by-one a-limiting", 7, 4, 28, 2, 10, Ok((2, 2, 8))),
+            ("rem-by-one b-limiting", 4, 7, 28, 10, 2, Ok((2, 2, 8))),
+            // Smallest valid matched amount (1)
+            ("smallest matched b=1", 7, 1, 14, 1, 10, Ok((1, 1, 2))),
+            ("smallest matched a=1", 1, 7, 14, 10, 1, Ok((1, 1, 2))),
+            // Coprime reserves where minted shares round down
+            ("coprime a-limiting floor shares", 7, 11, 13, 3, 10, Ok((3, 5, 5))),
+            ("coprime b-limiting floor shares", 11, 7, 13, 10, 3, Ok((5, 3, 5))),
+            // Smallest valid matched amount but lp_tokens rounds down to 0
+            (
+                "insufficient liquidity after floor",
+                10,
+                3,
+                5,
+                1,
+                5,
+                Err(ContractError::InsufficientLiquidity),
+            ),
+            // Zero inputs hit InvalidPoolRatio in compute_optimal_amounts
+            (
+                "zero amount_a rejected",
+                7,
+                11,
+                13,
+                0,
+                5,
+                Err(ContractError::InvalidPoolRatio),
+            ),
+            (
+                "zero amount_b rejected",
+                7,
+                11,
+                13,
+                5,
+                0,
+                Err(ContractError::InvalidPoolRatio),
+            ),
+        ];
+
+        for &(label, reserve_a, reserve_b, lp_supply, amount_a, amount_b, expected) in cases {
+            let pool = make_pool(&env, reserve_a, reserve_b, lp_supply);
+            let result = quote_deposit(&pool, amount_a, amount_b);
+            match expected {
+                Ok((exp_a, exp_b, exp_lp)) => {
+                    let quote = result.unwrap_or_else(|e| panic!("case '{label}' failed: {e:?}"));
+                    assert_eq!(
+                        (quote.used_a, quote.used_b, quote.lp_tokens, quote.new_lp_supply),
+                        (exp_a, exp_b, exp_lp, lp_supply + exp_lp),
+                        "case '{label}' mismatch"
+                    );
+                    assert!(quote.used_a <= amount_a, "case '{label}': used_a > amount_a");
+                    assert!(quote.used_b <= amount_b, "case '{label}': used_b > amount_b");
+                    assert!(
+                        quote.lp_tokens * reserve_a <= quote.used_a * lp_supply,
+                        "case '{label}': lp_tokens exceeds proportional share of token A"
+                    );
+                    assert!(
+                        quote.lp_tokens * reserve_b <= quote.used_b * lp_supply,
+                        "case '{label}': lp_tokens exceeds proportional share of token B"
+                    );
+                }
+                Err(exp_err) => {
+                    assert_eq!(result, Err(exp_err), "case '{label}' expected error {exp_err:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_quote_deposit_rounding_invariants_bounded_set() {
+        let env = Env::default();
+        // Mix of coprime, prime, and composite reserve pairs and LP supplies.
+        let reserves: &[(i128, i128)] = &[(1, 7), (3, 5), (7, 11), (8, 12), (13, 17)];
+        let supplies: &[i128] = &[1, 7, 19, 100];
+
+        let mut a_limiting_count = 0usize;
+        let mut b_limiting_count = 0usize;
+
+        for &(reserve_a, reserve_b) in reserves {
+            for &lp_supply in supplies {
+                let pool = make_pool(&env, reserve_a, reserve_b, lp_supply);
+                for amount_a in 1..=12 {
+                    for amount_b in 1..=12 {
+                        let (used_a, used_b) =
+                            compute_optimal_amounts(amount_a, amount_b, reserve_a, reserve_b)
+                                .expect("positive inputs and reserves must succeed");
+
+                        // Neither used amount may exceed the request, and at least one is limiting.
+                        assert!(used_a >= 1 && used_a <= amount_a);
+                        assert!(used_b >= 1 && used_b <= amount_b);
+                        assert!(used_a == amount_a || used_b == amount_b);
+
+                        if used_a == amount_a {
+                            a_limiting_count += 1;
+                        }
+                        if used_b == amount_b {
+                            b_limiting_count += 1;
+                        }
+
+                        let est_a = (used_a * lp_supply) / reserve_a;
+                        let est_b = (used_b * lp_supply) / reserve_b;
+                        let expected_lp = est_a.min(est_b);
+
+                        match quote_deposit(&pool, amount_a, amount_b) {
+                            Ok(quote) => {
+                                assert_eq!(quote.used_a, used_a);
+                                assert_eq!(quote.used_b, used_b);
+                                assert_eq!(quote.lp_tokens, expected_lp);
+                                assert_eq!(quote.new_lp_supply, lp_supply + expected_lp);
+                                assert!(quote.lp_tokens > 0);
+                                // Minted shares never exceed either proportional share estimate.
+                                assert!(quote.lp_tokens <= est_a);
+                                assert!(quote.lp_tokens <= est_b);
+                                assert!(quote.lp_tokens * reserve_a <= used_a * lp_supply);
+                                assert!(quote.lp_tokens * reserve_b <= used_b * lp_supply);
+                            }
+                            Err(ContractError::InsufficientLiquidity) => {
+                                assert_eq!(expected_lp, 0);
+                            }
+                            Err(other) => {
+                                panic!(
+                                    "unexpected error {other:?} for reserves=({reserve_a},{reserve_b}), supply={lp_supply}, amounts=({amount_a},{amount_b})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(a_limiting_count > 0 && b_limiting_count > 0);
+    }
+}
