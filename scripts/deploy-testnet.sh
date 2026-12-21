@@ -36,7 +36,9 @@ for arg in "$@"; do
   esac
 done
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib.sh
+source "$SCRIPT_DIR/lib.sh"
 cd "$ROOT_DIR"
 
 STELLAR_NETWORK="${STELLAR_NETWORK:-testnet}"
@@ -44,31 +46,7 @@ STELLAR_ACCOUNT="${STELLAR_ACCOUNT:-deployer}"
 WASM_PATH="target/wasm32-unknown-unknown/release/amm_pool.wasm"
 BUILD_COMMAND="cargo build --target wasm32-unknown-unknown --release --locked"
 
-fail() {
-  printf 'Error: %s\n' "$1" >&2
-  exit 1
-}
 
-sha256_stdin() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum | cut -d ' ' -f1
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 | cut -d ' ' -f1
-  else
-    fail "Neither 'sha256sum' nor 'shasum' was found."
-  fi
-}
-
-sha256_file() {
-  local file_path="$1"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file_path" | cut -d ' ' -f1
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$file_path" | cut -d ' ' -f1
-  else
-    fail "Neither 'sha256sum' nor 'shasum' was found."
-  fi
-}
 
 json_escape() {
   local value="$1"
@@ -77,11 +55,11 @@ json_escape() {
   printf '%s' "$value"
 }
 
-deploy_key="$(printf '%s:%s' "$STELLAR_NETWORK" "$STELLAR_ACCOUNT" | sha256_stdin)"
+deploy_key="$(pool_storage_key "$STELLAR_NETWORK" "$STELLAR_ACCOUNT")"
 POOL_ID_FILE="target/pool-${deploy_key}.id"
 PROVENANCE_FILE="target/pool-${deploy_key}.provenance.json"
 
-command -v stellar >/dev/null 2>&1 || fail "'stellar' CLI not found; install stellar-cli first."
+require_stellar_cli
 
 ALLOW_UNINITIALIZED="${ALLOW_UNINITIALIZED:-false}"
 
@@ -98,8 +76,7 @@ else
   else
     [[ -n "${TOKEN_A_ADDRESS:-}" && -n "${TOKEN_B_ADDRESS:-}" && -n "${ADMIN_ADDRESS:-}" ]] ||
       fail "TOKEN_A_ADDRESS, TOKEN_B_ADDRESS, and ADMIN_ADDRESS must be set before deploying a new contract. Refusing to leave a new pool uninitialized (front-running risk). Set ALLOW_UNINITIALIZED=true only for an intentional manual-initialization flow."
-    [[ "$TOKEN_A_ADDRESS" != TODO_* && "$TOKEN_B_ADDRESS" != TODO_* && "$ADMIN_ADDRESS" != TODO_* ]] ||
-      fail "Replace token/admin TODO placeholders before deploying and initializing a new contract."
+    reject_todo_placeholders "Replace token/admin TODO placeholders before deploying and initializing a new contract." "$TOKEN_A_ADDRESS" "$TOKEN_B_ADDRESS" "$ADMIN_ADDRESS"
   fi
 
   cargo build --target wasm32-unknown-unknown --release --locked
@@ -133,7 +110,7 @@ else
   printf '%s\n' "$pool_id" > "$POOL_ID_FILE"
 
   mkdir -p target
-  pool_key="$(printf '%s:%s' "$STELLAR_NETWORK" "$pool_id" | sha256_stdin)"
+  pool_key="$(pool_storage_key "$STELLAR_NETWORK" "$pool_id")"
   INITIALIZED_FILE="target/testnet-pool-${pool_key}.initialized"
 
   if [[ "$ALLOW_UNINITIALIZED" != "true" ]]; then
@@ -146,7 +123,7 @@ else
       --token_a "$TOKEN_A_ADDRESS" \
       --token_b "$TOKEN_B_ADDRESS" \
       --admin "$ADMIN_ADDRESS"
-    : > "$INITIALIZED_FILE"
+    touch_marker_file "$INITIALIZED_FILE"
     printf 'Pool initialized.\n'
   else
     printf 'Pool deployed but not initialized (ALLOW_UNINITIALIZED=true). Export TOKEN_A_ADDRESS, TOKEN_B_ADDRESS, ADMIN_ADDRESS, then rerun with INITIALIZE_POOL=true before sharing the contract ID.\n' >&2
@@ -179,14 +156,13 @@ if [[ "$created" == true ]]; then
 fi
 
 mkdir -p target
-pool_key="$(printf '%s:%s' "$STELLAR_NETWORK" "$pool_id" | sha256_stdin)"
+pool_key="$(pool_storage_key "$STELLAR_NETWORK" "$pool_id")"
 INITIALIZED_FILE="target/testnet-pool-${pool_key}.initialized"
 if [[ "$created" != true && "${INITIALIZE_POOL:-false}" == true ]]; then
   if [[ -f "$INITIALIZED_FILE" ]]; then
     printf 'Pool initialization already recorded; skipping.\n'
   elif [[ -n "${TOKEN_A_ADDRESS:-}" && -n "${TOKEN_B_ADDRESS:-}" && -n "${ADMIN_ADDRESS:-}" ]]; then
-    [[ "$TOKEN_A_ADDRESS" != TODO_* && "$TOKEN_B_ADDRESS" != TODO_* && "$ADMIN_ADDRESS" != TODO_* ]] ||
-      fail "Replace token/admin TODO placeholders before initializing."
+    reject_todo_placeholders "Replace token/admin TODO placeholders before initializing." "$TOKEN_A_ADDRESS" "$TOKEN_B_ADDRESS" "$ADMIN_ADDRESS"
     stellar contract invoke \
       --id "$pool_id" \
       --source "$STELLAR_ACCOUNT" \
@@ -196,7 +172,7 @@ if [[ "$created" != true && "${INITIALIZE_POOL:-false}" == true ]]; then
       --token_a "$TOKEN_A_ADDRESS" \
       --token_b "$TOKEN_B_ADDRESS" \
       --admin "$ADMIN_ADDRESS"
-    : > "$INITIALIZED_FILE"
+    touch_marker_file "$INITIALIZED_FILE"
     printf 'Pool initialized.\n'
   else
     printf 'Pool not initialized. Export TOKEN_A_ADDRESS, TOKEN_B_ADDRESS, ADMIN_ADDRESS, then rerun with INITIALIZE_POOL=true.\n'
