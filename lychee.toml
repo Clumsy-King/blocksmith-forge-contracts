@@ -18,6 +18,9 @@ exclude = [
   # GitHub Pages generated HTML targets referenced from docs/index.md
   "(^|/)API_REFERENCE\\.html$",
   "(^|/)BENCHMARKS\\.html$",
+  "(^|/)DEPLOYMENT_PROVENANCE\\.html$",
+  "(^|/)SUPPORTED_TOKENS\\.html$",
+  "(^|/)PAGES_DEPLOYMENT\\.html$",
   # Local/placeholder URLs and email addresses
   "^mailto:",
   "^https?://localhost",

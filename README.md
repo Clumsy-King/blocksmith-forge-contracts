@@ -191,7 +191,7 @@ stellar contract invoke \
 ## Known limitations
 
 - LP shares are internal, non-transferable accounting entries; this is a single-pool contract without a factory.
-- Fee-on-transfer, rebasing, and otherwise non-standard token behavior is unsupported.
+- Fee-on-transfer, rebasing, and otherwise non-standard token behavior is unsupported; see [Supported Token Behavior](docs/SUPPORTED_TOKENS.md) for tested vs. untested token assumptions.
 - No in-contract code-upgrade entrypoint is present. Deployment-level upgrade authority and the deployed instance's configuration have not been independently verified (`TODO`).
 - No Testnet deployment, independent security review, or measured coverage result is claimed here.
 
@@ -208,6 +208,8 @@ stellar contract invoke \
 - [Changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md)
 - [Support](SUPPORT.md)
+- [Supported Token Behavior](docs/SUPPORTED_TOKENS.md)
+- [GitHub Pages Deployment](docs/PAGES_DEPLOYMENT.md)
 - [Documentation site source](docs/index.md) (enable GitHub Pages with GitHub Actions)
 
 ## License
