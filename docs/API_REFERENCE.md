@@ -166,3 +166,44 @@ The `deadline` parameter accepted by `add_liquidity`, `remove_liquidity`, and `s
 > **Ledger sequence ≠ wall-clock time.** A deadline of `current_sequence + 120` is approximately 10–12 minutes in the future on Testnet, but callers must not rely on a fixed conversion ratio. Use a small, near-term ledger number for time-sensitive operations and query the current sequence immediately before submitting.
 
 See the [README — Querying the current ledger sequence](../README.md#querying-the-current-ledger-sequence-for-deadlines) for a copyable CLI example.
+
+---
+
+## Choosing slippage limits and deadlines
+
+Minimum amounts and deadlines are the integrator's only protection against price movement between quoting and execution — including movement caused by the pool admin (fee changes, pauses) or by other traders ordering transactions around yours. Set them deliberately; never leave them at `0`.
+
+### Swaps: quote first, then apply a tolerance
+
+1. Call `get_swap_quote(token_in, amount_in)` immediately before submitting. It is read-only and reflects current reserves and the current fee — but it is **not a binding price**: reserves and the fee can both change before your swap executes.
+2. Set `amount_out_min = floor(quote × (10_000 − tolerance_bps) / 10_000)`. A 0.5% tolerance is `tolerance_bps = 50`. Tighter tolerances revert more often in volatile pools; looser tolerances accept worse fills.
+3. Never pass `amount_out_min = 0`. Zero is accepted by the contract and disables slippage protection entirely — the swap executes at whatever output the reserves and fee produce at execution time.
+
+### Deposits and withdrawals: derive minimums from the current ratio
+
+`amount_a_min` / `amount_b_min` on `add_liquidity` are checked against the **matched** amounts (`used_a` / `used_b` from the optimal-ratio calculation), not the amounts you offered. One side is always the limiting side and is used in full, so set both minimums from the pool's current reserve ratio (via `get_pool_info()`) with your tolerance applied — not from round numbers. The same applies to the payout minimums on `remove_liquidity`. Zero minimums are accepted and mean no protection.
+
+### Deadlines: short and near-term
+
+Use a near-term ledger sequence — roughly `current_sequence + 10` to `+ 20` for interactive use. The deadline is inclusive (`ledger > deadline` rejects) and bounds how long your transaction may sit before executing at a stale price. It does **not** control ordering inside that window: another transaction can still execute immediately before yours.
+
+### Worked example
+
+Reserves are 1,000,000 / 1,000,000 and you swap `amount_in = 10,000`. Output follows `quote_swap_output` (rounds down):
+
+```text
+amount_out = floor(output_reserve × amount_in × (10_000 − fee)
+                   / (input_reserve × 10_000 + amount_in × (10_000 − fee)))
+```
+
+- At the default 30 bps fee, `get_swap_quote` returns **9,871**. With a 0.5% tolerance, `amount_out_min = floor(9,871 × 9,950 / 10,000) = 9,821`.
+- **Admin fee raise:** if the admin raises the fee to the 1,000 bps cap before your swap executes, output drops to **8,919**, below 9,821 — the swap reverts with `SlippageExceeded` instead of filling ~9.6% worse. With `amount_out_min = 0` it would have executed at 8,919.
+- **Sandwich:** an attacker front-runs with a 50,000 swap (receiving 47,482; reserves become 1,050,000 / 952,518). Your 10,000 swap now quotes **8,959**, below 9,821 — it reverts rather than filling at the manipulated price.
+- **Deposit:** reserves are 1,000,000 / 2,000,000 and you intend to deposit 10,000 / 20,000, so 0.5% minimums are 9,950 / 19,900. If trades move the ratio to 1,000,000 / 1,900,000 before execution, the matched `used_b` is 19,000, below 19,900 — the deposit reverts.
+
+### Limits of these protections
+
+- Minimums prevent a bad fill, not the attempt: a reverted transaction still costs its fee, and you must resubmit at the new price.
+- Movement inside your tolerance band still executes. A smaller front-run, or a fee increase that keeps output above `amount_out_min`, fills at the worse rate.
+- A quote is not a reservation. Nothing locks reserves or the fee between `get_swap_quote` and execution.
+- There is no integrator-side protection against `pause`: swaps and deposits revert with `Paused` until the admin unpauses. Withdrawals via `remove_liquidity` remain available while paused.
