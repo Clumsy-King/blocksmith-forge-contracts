@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
@@ -252,6 +252,14 @@ fn benchmark_pool_entrypoints() {
          | `amm_pool.wasm` | `65536` (64 KiB) | Reported in the `Build Wasm` CI job summary | Matches the Soroban 64 KiB contract Wasm size limit while leaving headroom for minor contract additions and Rust toolchain variance; tighten after recording a release-optimized baseline (`stellar contract optimize` / `opt-level = \"z\"`). |\n",
     );
 
-    let output_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/BENCHMARKS.md");
-    std::fs::write(output_path, report).expect("write measured results to docs/BENCHMARKS.md");
+    let output_path = std::env::var_os("BENCHMARK_REPORT_PATH")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/BENCHMARKS.md"));
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).expect("create parent directory for benchmark report");
+    }
+    std::fs::write(&output_path, report).unwrap_or_else(|err| {
+        panic!("write measured results to {}: {err}", output_path.display())
+    });
 }
