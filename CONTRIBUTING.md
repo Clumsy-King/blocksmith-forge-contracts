@@ -84,6 +84,19 @@ Every `uses:` reference in `.github/workflows/` is pinned to a full commit SHA, 
 
 Dependabot (`.github/dependabot.yml`) opens weekly update PRs for these pins and updates the SHA and the version comment together. When adding or bumping an action by hand, resolve the SHA from the upstream repository's release tag (for example `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha`) rather than copying it from another project.
 
+## Dependency Updates
+
+Dependabot (`.github/dependabot.yml`) checks for updates weekly. GitHub Actions
+updates arrive together in one `ci(deps)` PR, and Cargo minor and patch updates
+in one `chore(deps)` PR. Cargo major updates still open one PR per dependency.
+
+`soroban-sdk` is pinned exactly in the workspace `Cargo.toml` and Dependabot
+ignores its major versions. A major SDK upgrade changes the Wasm target, test
+APIs and the matching `stellar-cli`, so it is done as a planned migration in its
+own PR: evaluate it first (see `docs/SOROBAN_SDK_30_MIGRATION.md`), then update
+the pin, toolchain, scripts and docs together and rerun the full CI and
+benchmarks.
+
 ## Repository protection recommendations
 
 Configure branch protection (or a ruleset) for `main` to require the complete CI workflow to pass and at least one approving review before merge. Require branches to be up to date if that matches the repository's merge policy. These are recommendations; repository settings have not been inspected or changed here.
