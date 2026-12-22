@@ -34,6 +34,12 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
 | `invalid` | The report does not describe an actionable issue. |
 | `wontfix` | Maintainers have declined the change. |
 
+The stale workflow (`.github/workflows/stale.yml`) marks issues stale after 90
+days without activity and closes them 30 days later. Issues labelled `pinned`,
+`security`, `help wanted` or `good first issue` are exempt, so open invitations
+to contributors are not closed for inactivity. A manual run of the workflow
+defaults to `debug-only`, which only logs what it would do.
+
 ## Development Workflow
 
 1. Fork the repository and create a branch from `main` (e.g., `fix/swap-rounding`, `feat/factory`).
@@ -51,13 +57,7 @@ your PR by putting `Closes #N` in its description for each issue it resolves.
    ```
    (Or run `just check` / `make check`.)
 
-## Coverage Policy
 
-The `Coverage` CI job (`.github/workflows/ci.yml`) runs `cargo llvm-cov --workspace --locked`, uploads `lcov.info`, writes a summary table to the GitHub Actions step summary, and enforces a minimum line-coverage floor (`COVERAGE_MIN_LINES`, currently `90%`).
-
-- **Baseline and headroom**: The floor is set below the measured workspace baseline (~98.7% lines, ~96.6% regions) so routine refactors do not cause brittle failures while meaningful coverage regressions fail CI with a clear summary.
-- **Assertion quality over raw percentages**: Line coverage only shows which lines were executed during tests; it **does not prove correctness or security**. Never add shallow tests that merely execute code without asserting state transitions, return values, authorization checks, error variants, or invariants.
-- **Updating the threshold**: When meaningful contract or test changes shift the baseline, measure the new workspace coverage (`just coverage` or the `Coverage` CI job summary), update `COVERAGE_MIN_LINES` in `.github/workflows/ci.yml`, and document the measured baseline and rationale in the pull request description for maintainer review.
 
 ## Documentation Checks
 
@@ -92,6 +92,19 @@ Every `uses:` reference in `.github/workflows/` is pinned to a full commit SHA, 
 
 Dependabot (`.github/dependabot.yml`) opens weekly update PRs for these pins and updates the SHA and the version comment together. When adding or bumping an action by hand, resolve the SHA from the upstream repository's release tag (for example `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha`) rather than copying it from another project.
 
+## Dependency Updates
+
+Dependabot (`.github/dependabot.yml`) checks for updates weekly. GitHub Actions
+updates arrive together in one `ci(deps)` PR, and Cargo minor and patch updates
+in one `chore(deps)` PR. Cargo major updates still open one PR per dependency.
+
+`soroban-sdk` is pinned exactly in the workspace `Cargo.toml` and Dependabot
+ignores its major versions. A major SDK upgrade changes the Wasm target, test
+APIs and the matching `stellar-cli`, so it is done as a planned migration in its
+own PR: evaluate it first (see `docs/SOROBAN_SDK_30_MIGRATION.md`), then update
+the pin, toolchain, scripts and docs together and rerun the full CI and
+benchmarks.
+
 ## Repository protection recommendations
 
 Configure branch protection (or a ruleset) for `main` to require the complete CI workflow to pass and at least one approving review before merge. Require branches to be up to date if that matches the repository's merge policy. These are recommendations; repository settings have not been inspected or changed here.
@@ -114,5 +127,13 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 
 - All public entrypoints, types, fields, and errors must have rustdoc comments.
 - Never use `unwrap()` or `panic!` on untrusted user inputs in contract code; return `ContractError`.
+  This is enforced: `contracts/amm_pool/src/lib.rs` denies `clippy::unwrap_used`,
+  `clippy::expect_used` and `clippy::panic` outside `cfg(test)`, and CI runs
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, so a new `unwrap()`,
+  `expect()` or `panic!` in contract code fails the build. Tests may still use them.
+- `unsafe` code is forbidden (`#![forbid(unsafe_code)]`).
+- `math.rs` warns on `clippy::arithmetic_side_effects` (an error in CI). Use the checked helpers;
+  if a plain operator is provably safe, add a scoped `#[allow(clippy::arithmetic_side_effects)]`
+  with a comment explaining why it cannot overflow, underflow or divide by zero.
 - Keep state mutations before external `TokenClient` calls (Checks-Effects-Interactions).
 - Never commit `.env` files, secret keys, or build artifacts (`target/`, `*.wasm`).
