@@ -268,3 +268,93 @@ sequenceDiagram
     AMMPool->>AMMPool: emit SwapEvent
     AMMPool->>Storage: exit_non_reentrant()
 ```
+
+### `add_liquidity`
+
+Follows the same checks-effects-interactions pattern as the swap path above, with a deposit quote, LP share accounting, and a per-provider position write before either transfer. Error names refer to `ContractError` in `contracts/amm_pool/src/errors.rs`; the quote errors come from `math::quote_deposit`.
+
+```mermaid
+sequenceDiagram
+    participant Provider
+    participant AMMPool
+    participant Storage
+    participant TokenA
+    participant TokenB
+
+    Provider->>AMMPool: add_liquidity(provider, amount_a, amount_b, amount_a_min, amount_b_min, deadline)
+    AMMPool->>AMMPool: provider.require_auth()
+    AMMPool->>AMMPool: validate_positive_amount(amount_a), validate_positive_amount(amount_b)
+    Note over AMMPool: ContractError::InvalidAmount
+    AMMPool->>AMMPool: validate_minimum_amount(amount_a_min), validate_minimum_amount(amount_b_min)
+    Note over AMMPool: ContractError::InvalidAmount
+    AMMPool->>AMMPool: check_deadline(deadline)
+    Note over AMMPool: ContractError::DeadlineExpired
+    AMMPool->>Storage: is_paused()
+    Note over AMMPool: ContractError::Paused
+    AMMPool->>Storage: enter_non_reentrant() [Temporary]
+    Note over AMMPool: ContractError::Reentrancy
+    AMMPool->>Storage: read_pool_info()
+    Note over AMMPool: ContractError::NotInitialized
+    AMMPool->>AMMPool: quote_deposit(pool_info, amount_a, amount_b)
+    Note over AMMPool: ContractError::InvalidReserve, InvalidPoolRatio,<br/>InsufficientLiquidity, ArithmeticOverflow
+    AMMPool->>AMMPool: slippage check used_a >= amount_a_min, used_b >= amount_b_min
+    Note over AMMPool: ContractError::SlippageExceeded
+    AMMPool->>AMMPool: checked_add deposit_sum, reserves, total_liquidity, lp_token_supply
+    Note over AMMPool: ContractError::ArithmeticOverflow
+    AMMPool->>Storage: write_pool_info()
+    AMMPool->>Storage: read_position_or_default(), checked_add amount and lp_token_balance, write_or_prune_position()
+    Note over AMMPool: ContractError::ArithmeticOverflow
+    AMMPool->>Storage: extend_instance_ttl()
+    AMMPool->>TokenA: transfer(provider -> pool, used_a)
+    AMMPool->>TokenB: transfer(provider -> pool, used_b)
+    AMMPool->>AMMPool: emit_liquidity(provider, used_a, used_b, lp_tokens, added = true)
+    AMMPool->>Storage: exit_non_reentrant()
+    AMMPool-->>Provider: Ok(lp_tokens)
+```
+
+### `remove_liquidity`
+
+Burns LP shares, so the quote and the basis accounting run in reverse: reserves and `total_liquidity` decrease, the position shrinks, and tokens move pool to provider. Note that `remove_liquidity` deliberately has no pause check, matching section 4. Errors come from `ContractError` and from `math::quote_withdrawal`.
+
+```mermaid
+sequenceDiagram
+    participant Provider
+    participant AMMPool
+    participant Storage
+    participant TokenA
+    participant TokenB
+
+    Provider->>AMMPool: remove_liquidity(provider, lp_token_amount, amount_a_min, amount_b_min, deadline)
+    AMMPool->>AMMPool: provider.require_auth()
+    AMMPool->>AMMPool: validate_positive_amount(lp_token_amount)
+    Note over AMMPool: ContractError::InvalidAmount
+    AMMPool->>AMMPool: validate_minimum_amount(amount_a_min), validate_minimum_amount(amount_b_min)
+    Note over AMMPool: ContractError::InvalidAmount
+    AMMPool->>AMMPool: check_deadline(deadline)
+    Note over AMMPool: ContractError::DeadlineExpired
+    AMMPool->>Storage: enter_non_reentrant() [Temporary]
+    Note over AMMPool: ContractError::Reentrancy
+    AMMPool->>Storage: read_pool_info()
+    Note over AMMPool: ContractError::NotInitialized
+    AMMPool->>Storage: read_position(provider)
+    Note over AMMPool: ContractError::NoLiquidityPosition
+    AMMPool->>AMMPool: position.lp_token_balance >= lp_token_amount?
+    Note over AMMPool: ContractError::InsufficientLpBalance
+    AMMPool->>AMMPool: quote_withdrawal(reserve_a, reserve_b, lp_token_supply, lp_token_amount)
+    Note over AMMPool: ContractError::InvalidReserve, AmountOutTooSmall,<br/>ArithmeticOverflow
+    AMMPool->>AMMPool: slippage check amount_a >= amount_a_min, amount_b >= amount_b_min
+    Note over AMMPool: ContractError::SlippageExceeded
+    AMMPool->>AMMPool: burned_pool_basis, burned_position_basis (checked_mul, checked_div)
+    Note over AMMPool: ContractError::ArithmeticOverflow
+    AMMPool->>AMMPool: reduce reserves, total_liquidity, lp_token_supply
+    Note over AMMPool: ContractError::ArithmeticOverflow
+    AMMPool->>Storage: write_pool_info()
+    AMMPool->>Storage: shrink position, write_or_prune_position()
+    Note over AMMPool: ContractError::ArithmeticOverflow
+    AMMPool->>Storage: extend_instance_ttl()
+    AMMPool->>TokenA: transfer(pool -> provider, amount_a)
+    AMMPool->>TokenB: transfer(pool -> provider, amount_b)
+    AMMPool->>AMMPool: emit_liquidity(provider, amount_a, amount_b, lp_token_amount, added = false)
+    AMMPool->>Storage: exit_non_reentrant()
+    AMMPool-->>Provider: Ok((amount_a, amount_b))
+```
