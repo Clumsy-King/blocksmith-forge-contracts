@@ -40,6 +40,8 @@ All instance keys share one TTL with the contract instance. Each `LiquidityProvi
 
 Read-only entrypoints (`get_pool_info`, `get_swap_quote`, `get_liquidity_position`, `get_admin`, `get_pending_admin`, `get_fee_rate`, and `get_paused`) read storage and do not write keys or extend TTLs.
 
+`PoolInfo` and `LiquidityPosition` carry three unrelated quantities (nominal deposit basis, current reserves, and LP share supply) that move for different reasons. See [Deposit-basis accounting](#deposit-basis-accounting) for their meaning, lifecycle, and limits.
+
 ### TTL constants
 
 `storage.rs` defines four TTL constants. Instance and persistent storage use the same ledger counts:
@@ -196,6 +198,50 @@ LP2 burns half of their shares (`lp_token_amount = 5_000` out of `10_000`) via `
 | 2 | LP2 ratio-matched deposit | `+5_000` | `+20_000` | `+10_000` | `15_000` | `60_000` | `30_000` |
 | 3 | Trader swap A → B (30 bps) | `+1_000` | `-3_739` | `0` | `16_000` | `56_261` | `30_000` |
 | 4 | LP2 partial withdrawal | `-2_666` | `-9_376` | `-5_000` | `13_334` | `46_885` | `25_000` |
+
+### Deposit-basis accounting
+
+`PoolInfo` and `LiquidityPosition` hold three quantities that are easy to confuse. They are tracked separately, change for different reasons, and only one of them is redeemable.
+
+| Quantity | Fields | What it counts | Units |
+| --- | --- | --- | --- |
+| Nominal deposit basis | `PoolInfo::total_liquidity`, `LiquidityPosition::amount` | Token units providers deposited, net of the basis retired when shares are burned | Raw units of token A and token B summed together |
+| Current reserves | `PoolInfo::reserve_a`, `PoolInfo::reserve_b` | Tokens the pool holds for each asset, fees included | Raw units of that one token |
+| LP share supply | `PoolInfo::lp_token_supply`, `LiquidityPosition::lp_token_balance` | Ownership claims on the reserves | Share units |
+
+#### Lifecycle of the deposit basis
+
+- `initialize` writes `total_liquidity = 0`, and no `LiquidityProvider` entry exists until the first `add_liquidity`.
+- `add_liquidity` adds the matched deposit `used_a + used_b` to `total_liquidity` and to the depositor's `amount`. On the initial deposit the full amount is recorded as basis even though the provider is credited only `floor(sqrt(amount_a * amount_b)) - MINIMUM_LIQUIDITY` of the `floor(sqrt(amount_a * amount_b))` minted shares.
+- A partial `remove_liquidity` subtracts `floor(total_liquidity * lp_token_amount / lp_token_supply)` from the pool and `floor(amount * lp_token_amount / position.lp_token_balance)` from the provider, then writes both with checked arithmetic. A full exit retires the provider's whole basis and `write_or_prune_position` deletes the entry, so `get_liquidity_position` returns a zero position afterwards.
+- `swap_exact_tokens_for_tokens` writes only `reserve_a` and `reserve_b`. The basis records what providers put in, not what the pool currently holds, and a trade must not fabricate deposits. Fees stay inside the reserves, so the redeemable value of a share rises while the recorded basis stays flat.
+
+#### Example: basis versus reserves
+
+The [worked numeric example](#worked-numeric-example-add-swap-remove) above, with the basis fields added:
+
+| Step | Action | `total_liquidity` | LP1 `amount` | LP2 `amount` | `reserve_a` | `reserve_b` | `lp_token_supply` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | LP1 initial deposit | `50_000` | `50_000` | `0` | `10_000` | `40_000` | `20_000` |
+| 2 | LP2 ratio-matched deposit (`5_000` / `20_000` used) | `75_000` | `50_000` | `25_000` | `15_000` | `60_000` | `30_000` |
+| 3 | Trader swap A → B, `3_739` out | `75_000` | `50_000` | `25_000` | `16_000` | `56_261` | `30_000` |
+| 4 | LP2 partial withdrawal, `5_000` shares | `62_500` | `50_000` | `12_500` | `13_334` | `46_885` | `25_000` |
+
+Step 3 is the important row. The swap moved the reserves to `16_000 + 56_261 = 72_261` while the basis stayed at `75_000`: the `3_739` tokens paid out and the fee left in the pool never appear in any `amount`. After step 4 the provider amounts sum to `50_000 + 12_500 = 62_500`, equal to `total_liquidity` here but not to the reserves, which sum to `13_334 + 46_885 = 60_219`. None of those three figures is a redeemable value: LP1 holds `19_000` of `25_000` shares and would receive `floor(13_334 * 19_000 / 25_000) = 10_133` token A plus `floor(46_885 * 19_000 / 25_000) = 35_632` token B, well below its `50_000` nominal basis.
+
+#### Why the numbers diverge
+
+- **Swaps and fees leave the basis alone.** Trades move reserves only, so summed provider amounts stop matching reserves as soon as the pool earns a fee or a price moves.
+- **Basis is not divided in proportion to supply.** The initial depositor's `amount` is the whole deposit (`50_000` above) while it holds `19_000` of the `20_000` minted shares; the locked `MINIMUM_LIQUIDITY` `1_000` shares carry basis that no position records. After every provider has exited, the pool still reports `total_liquidity = 2_500`, the locked shares' share of the original `50_000` basis, while the reserves fall back to `534` / `1_876`, the claim those locked shares can never redeem.
+- **Partial withdrawals round twice, independently.** The pool retires basis over `lp_token_supply` and the provider over its own share balance, each with a floor division. Once providers hold different basis per share, a partial exit can reduce a provider's `amount` by more than it reduces `total_liquidity`, and the summed positions drift below the pool figure by more than rounding dust.
+
+#### Limitations
+
+- No entrypoint reads `total_liquidity` or `position.amount`. Payouts come from `quote_withdrawal` over `reserve_a`, `reserve_b`, and the caller's share balance, so neither field affects settlement, limits, fees, or authorization.
+- `total_liquidity` adds two assets with independent decimals into a single integer. It is not a token balance, not comparable across pools, and not a TVL figure.
+- The redeemable value of a position is `floor(reserve_a * lp_token_balance / lp_token_supply)` and `floor(reserve_b * lp_token_balance / lp_token_supply)`, evaluated when the withdrawal executes.
+- Integrators that need deposit history should use `LiquidityEvent` emissions rather than these fields.
+- Both fields are serialized inside `PoolInfo` and `LiquidityPosition`. Their meaning is fixed by this section; reinterpreting or removing them would be a storage-layout and compatibility change and needs its own issue.
 
 ## 4. Administration and upgradeability
 
