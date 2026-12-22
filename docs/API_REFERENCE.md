@@ -115,7 +115,7 @@ Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the pa
 
 ## Errors
 
-The numeric codes below are **stable public interface values**. Off-chain clients and indexers decode errors by number. These codes must not be reordered or renumbered without a semver-major release. The discriminant-stability test in `contracts/amm_pool/src/errors.rs` will catch any accidental change.
+The numeric codes below are **stable public interface values**. Off-chain clients and indexers decode errors by number. These codes must not be reordered or renumbered without a semver-major release. For each new error, assign an explicit unused code, add it to this table, and extend [the compatibility test](../contracts/amm_pool/src/errors.rs). Its exhaustive match catches missing variants at compile time.
 
 | Code | Variant | Meaning |
 |------|---------|---------|
