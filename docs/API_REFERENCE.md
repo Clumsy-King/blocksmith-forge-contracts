@@ -101,8 +101,8 @@ Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the pa
 
 ### Read-only queries
 
-- `get_pool_info()` — returns `PoolInfo` (token addresses, reserves, LP supply).
-- `get_liquidity_position(provider)` — returns `LiquidityPosition` (zero if no position).
+- `get_pool_info()` — returns `PoolInfo` (token addresses, per-token reserves, the nominal `total_liquidity` basis, and `lp_token_supply`). The fields are not interchangeable; see [Liquidity Accounting Fields](#liquidity-accounting-fields).
+- `get_liquidity_position(provider)` — returns `LiquidityPosition` (nominal `amount` and `lp_token_balance`, both zero if the provider has no position).
 - `get_admin()` — returns the current admin address or `AdminNotSet`.
 - `get_fee_rate()` — returns the current fee in bps (default: 30).
 - `get_paused()` — returns `true` if the pool is paused.
@@ -113,9 +113,27 @@ Swaps an exact `amount_in` of `token_in` for at least `amount_out_min` of the pa
 
 - `get_swap_quote(token_in, amount_in)` — read-only quote of the output a swap would return at the current reserves and fee rate. Requires no auth, writes no storage and does not extend TTLs. Errors: `InvalidAmount`, `NotInitialized`, `InvalidToken`, `InvalidReserve`, `InvalidFeeRate`, `InvalidOutput`, `ArithmeticOverflow`.
 
+## Liquidity Accounting Fields
+
+`PoolInfo` (from `get_pool_info`) and `LiquidityPosition` (from `get_liquidity_position`) carry three quantities that are not interchangeable. Two are a deposit ledger, one is redeemable.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `PoolInfo.reserve_a`, `PoolInfo.reserve_b` | `i128` | Current tracked reserves in raw units of that token, swap fees included. Withdrawals are paid from these balances. |
+| `PoolInfo.total_liquidity` | `i128` | Nominal deposit basis for the whole pool: every matched `used_a + used_b` deposited, minus `floor(total_liquidity * burned_shares / lp_token_supply)` on removal. Adds token A and token B raw units together. |
+| `PoolInfo.lp_token_supply` | `i128` | Total LP shares issued, including the permanently locked `MINIMUM_LIQUIDITY` (`1_000`). |
+| `LiquidityPosition.amount` | `i128` | That provider's nominal deposit basis: `used_a + used_b` per deposit, minus `floor(amount * burned_shares / lp_token_balance)` per withdrawal. `0` when the provider has no position. |
+| `LiquidityPosition.lp_token_balance` | `i128` | That provider's current LP shares. |
+
+- `add_liquidity` increases both basis fields by the matched amounts actually transferred in; `remove_liquidity` decreases them proportionally to burned shares; `swap_exact_tokens_for_tokens` leaves both unchanged, because the basis records deposits rather than current holdings.
+- `total_liquidity` is not TVL, not a redeemable amount, and not a share-price denominator: it sums two assets with independent decimals, ignores fee accrual, and retains basis for the locked `MINIMUM_LIQUIDITY` shares that no position owns.
+- A position's redeemable value is `floor(reserve_a * lp_token_balance / lp_token_supply)` and `floor(reserve_b * lp_token_balance / lp_token_supply)`, evaluated when the withdrawal executes.
+- Neither basis field is read by any entrypoint; they do not affect payouts, limits, fees, or authorization. Use `LiquidityEvent` emissions for deposit history.
+- See [Deposit-basis accounting](../ARCHITECTURE.md#deposit-basis-accounting) for the lifecycle rules and a worked example showing why summed provider amounts need not equal current reserves.
+
 ## Errors
 
-The numeric codes below are **stable public interface values**. Off-chain clients and indexers decode errors by number. These codes must not be reordered or renumbered without a semver-major release. The discriminant-stability test in `contracts/amm_pool/src/errors.rs` will catch any accidental change.
+The numeric codes below are **stable public interface values**. Off-chain clients and indexers decode errors by number. These codes must not be reordered or renumbered without a semver-major release. For each new error, assign an explicit unused code, add it to this table, and extend [the compatibility test](../contracts/amm_pool/src/errors.rs). Its exhaustive match catches missing variants at compile time.
 
 | Code | Variant | Meaning |
 |------|---------|---------|
@@ -207,3 +225,55 @@ amount_out = floor(output_reserve × amount_in × (10_000 − fee)
 - Movement inside your tolerance band still executes. A smaller front-run, or a fee increase that keeps output above `amount_out_min`, fills at the worse rate.
 - A quote is not a reservation. Nothing locks reserves or the fee between `get_swap_quote` and execution.
 - There is no integrator-side protection against `pause`: swaps and deposits revert with `Paused` until the admin unpauses. Withdrawals via `remove_liquidity` remain available while paused.
+
+## Event Schemas and Off-Chain Indexing
+
+All events in `contracts/amm_pool/src/events.rs` are published only after a successful state transition (failed or reverted invocations emit no committed pool events).
+
+| Event | Topics | Payload (`#[contracttype]`) | Units / Semantics |
+| --- | --- | --- | --- |
+| Initialized | `("init", admin, token_a, token_b)` | `InitializedEvent { token_a, token_b, admin, fee_rate }` | `fee_rate` in basis points (`u32`, default `30`) |
+| Fee updated | `("fee_upd", admin)` | `FeeRateUpdatedEvent { admin, old_fee_rate, new_fee_rate }` | `old_fee_rate`, `new_fee_rate` in basis points (`u32`) |
+| Admin proposed | `("adm_prop", admin, new_admin)` | `AdminEvent { admin, new_admin, proposed: true }` | Two-step transfer proposal |
+| Admin accepted | `("adm_acc", admin, new_admin)` | `AdminEvent { admin, new_admin, proposed: false }` | Two-step transfer completion |
+| Pause state | `("pause", admin)` | `PauseEvent { admin, paused }` | Boolean pause flag |
+| Liquidity added | `("liq_add", provider)` | `LiquidityEvent { provider, token_a_amount, token_b_amount, lp_tokens, is_add: true }` | Raw `i128` token/LP units deposited/minted |
+| Liquidity removed | `("liq_rem", provider)` | `LiquidityEvent { provider, token_a_amount, token_b_amount, lp_tokens, is_add: false }` | Raw `i128` token/LP units withdrawn/burned |
+| Swap executed | `("swap", trader, token_in, token_out)` | `SwapEvent { trader, token_in, amount_in, token_out, amount_out }` | Direction `token_in -> token_out`; raw `i128` units |
+
+### Consumer Example (Order-Independent, Non-Authoritative)
+
+Indexers should classify events by their topic symbol and payload shape rather than assuming relative ordering within a ledger or transaction, and must treat RPC reads (`get_pool_info`) as the authoritative state source:
+
+```ts
+export type PoolActivity =
+  | { kind: "swap"; trader: string; tokenIn: string; tokenOut: string; amountIn: bigint; amountOut: bigint }
+  | { kind: "liquidity"; op: "add" | "remove"; provider: string; tokenA: bigint; tokenB: bigint; lpTokens: bigint };
+
+export function classifyPoolEvent(topics: unknown[], payload: Record<string, unknown>): PoolActivity | null {
+  const topic0 = String(topics[0] ?? "");
+  if (topic0 === "swap") {
+    return {
+      kind: "swap",
+      trader: String(payload.trader),
+      tokenIn: String(payload.token_in),
+      tokenOut: String(payload.token_out),
+      amountIn: BigInt(String(payload.amount_in)),
+      amountOut: BigInt(String(payload.amount_out)),
+    };
+  }
+  if (topic0 === "liq_add" || topic0 === "liq_rem") {
+    return {
+      kind: "liquidity",
+      op: topic0 === "liq_add" ? "add" : "remove",
+      provider: String(payload.provider),
+      tokenA: BigInt(String(payload.token_a_amount)),
+      tokenB: BigInt(String(payload.token_b_amount)),
+      lpTokens: BigInt(String(payload.lp_tokens)),
+    };
+  }
+  return null;
+}
+
+// Always reconcile reserves/supply from authoritative contract state (get_pool_info),
+// never from event logs alone (events do not capture archival/restoration or external balances).
