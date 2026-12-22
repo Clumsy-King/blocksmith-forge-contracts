@@ -29,6 +29,8 @@ Mutating entrypoints extend the instance TTL. Only `add_liquidity` and a partial
 
 If an instance or persistent entry expires, Soroban archives it. Archived entries must be restored before they can be read or written; this contract has no restore helper. Restoration does not apply the contract's `3_888_000`-ledger extension. An archived `LiquidityProvider(Address)` record still represents that provider's shares in `lp_token_supply`, but the provider cannot add, remove, or query the position until the entry is restored. Temporary `ReentrancyLock` entries are deleted on expiry and are removed before a successful mutating invocation returns.
 
+See the [LP Position Expiry and Recovery Policy](docs/LP_POSITION_EXPIRY_POLICY.md) for the full expiry/restoration accounting trace, policy rationale, threat review, and operational guidance on `ExtendFootprintTTLOp` and `RestoreFootprintOp`.
+
 ## Known limitations and trust assumptions
 
 - Fee-on-transfer, rebasing, and non-standard token contracts are unsupported; reserve accounting assumes exact token transfers. See [Supported Token Behavior](docs/SUPPORTED_TOKENS.md) for tested transfer semantics, explicit unsupported-token demonstrations, and untested external assumptions.

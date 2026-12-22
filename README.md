@@ -177,7 +177,7 @@ stellar contract invoke \
 ## Test Coverage
 
 - **Test status**: See the latest CI run; the suite includes unit, auth, integration, and deterministic randomized invariant tests.
-- **Coverage**: `TODO` — populate only from the `Coverage` CI job output.
+- **Coverage**: Enforced in CI via `cargo llvm-cov` with a reviewed line-coverage floor (`COVERAGE_MIN_LINES` in `.github/workflows/ci.yml`). Coverage measures executed lines only and does not prove correctness or security; see [CONTRIBUTING.md](CONTRIBUTING.md#coverage-policy) for assertion-quality expectations and how to update the threshold.
 
 ## Roadmap
 
