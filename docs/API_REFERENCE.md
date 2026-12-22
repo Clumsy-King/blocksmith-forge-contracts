@@ -225,3 +225,55 @@ amount_out = floor(output_reserve × amount_in × (10_000 − fee)
 - Movement inside your tolerance band still executes. A smaller front-run, or a fee increase that keeps output above `amount_out_min`, fills at the worse rate.
 - A quote is not a reservation. Nothing locks reserves or the fee between `get_swap_quote` and execution.
 - There is no integrator-side protection against `pause`: swaps and deposits revert with `Paused` until the admin unpauses. Withdrawals via `remove_liquidity` remain available while paused.
+
+## Event Schemas and Off-Chain Indexing
+
+All events in `contracts/amm_pool/src/events.rs` are published only after a successful state transition (failed or reverted invocations emit no committed pool events).
+
+| Event | Topics | Payload (`#[contracttype]`) | Units / Semantics |
+| --- | --- | --- | --- |
+| Initialized | `("init", admin, token_a, token_b)` | `InitializedEvent { token_a, token_b, admin, fee_rate }` | `fee_rate` in basis points (`u32`, default `30`) |
+| Fee updated | `("fee_upd", admin)` | `FeeRateUpdatedEvent { admin, old_fee_rate, new_fee_rate }` | `old_fee_rate`, `new_fee_rate` in basis points (`u32`) |
+| Admin proposed | `("adm_prop", admin, new_admin)` | `AdminEvent { admin, new_admin, proposed: true }` | Two-step transfer proposal |
+| Admin accepted | `("adm_acc", admin, new_admin)` | `AdminEvent { admin, new_admin, proposed: false }` | Two-step transfer completion |
+| Pause state | `("pause", admin)` | `PauseEvent { admin, paused }` | Boolean pause flag |
+| Liquidity added | `("liq_add", provider)` | `LiquidityEvent { provider, token_a_amount, token_b_amount, lp_tokens, is_add: true }` | Raw `i128` token/LP units deposited/minted |
+| Liquidity removed | `("liq_rem", provider)` | `LiquidityEvent { provider, token_a_amount, token_b_amount, lp_tokens, is_add: false }` | Raw `i128` token/LP units withdrawn/burned |
+| Swap executed | `("swap", trader, token_in, token_out)` | `SwapEvent { trader, token_in, amount_in, token_out, amount_out }` | Direction `token_in -> token_out`; raw `i128` units |
+
+### Consumer Example (Order-Independent, Non-Authoritative)
+
+Indexers should classify events by their topic symbol and payload shape rather than assuming relative ordering within a ledger or transaction, and must treat RPC reads (`get_pool_info`) as the authoritative state source:
+
+```ts
+export type PoolActivity =
+  | { kind: "swap"; trader: string; tokenIn: string; tokenOut: string; amountIn: bigint; amountOut: bigint }
+  | { kind: "liquidity"; op: "add" | "remove"; provider: string; tokenA: bigint; tokenB: bigint; lpTokens: bigint };
+
+export function classifyPoolEvent(topics: unknown[], payload: Record<string, unknown>): PoolActivity | null {
+  const topic0 = String(topics[0] ?? "");
+  if (topic0 === "swap") {
+    return {
+      kind: "swap",
+      trader: String(payload.trader),
+      tokenIn: String(payload.token_in),
+      tokenOut: String(payload.token_out),
+      amountIn: BigInt(String(payload.amount_in)),
+      amountOut: BigInt(String(payload.amount_out)),
+    };
+  }
+  if (topic0 === "liq_add" || topic0 === "liq_rem") {
+    return {
+      kind: "liquidity",
+      op: topic0 === "liq_add" ? "add" : "remove",
+      provider: String(payload.provider),
+      tokenA: BigInt(String(payload.token_a_amount)),
+      tokenB: BigInt(String(payload.token_b_amount)),
+      lpTokens: BigInt(String(payload.lp_tokens)),
+    };
+  }
+  return null;
+}
+
+// Always reconcile reserves/supply from authoritative contract state (get_pool_info),
+// never from event logs alone (events do not capture archival/restoration or external balances).
