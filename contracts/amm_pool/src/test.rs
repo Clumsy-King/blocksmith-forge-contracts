@@ -1698,4 +1698,5 @@ fn test_get_swap_quote_errors_and_does_not_modify_state_or_extend_ttl() {
         .as_contract(&ctx.pool_id, || ctx.env.storage().instance().get_ttl());
     assert_eq!(ttl_after, ttl_before);
     assert_eq!(ctx.pool.get_pool_info(), info_before);
+
 }
