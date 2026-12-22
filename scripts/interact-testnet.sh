@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/lib.sh
-source "$SCRIPT_DIR/lib.sh"
+
 cd "$ROOT_DIR"
 
+# shellcheck source=scripts/lib.sh
+source "$ROOT_DIR/scripts/lib.sh"
+
 STELLAR_NETWORK="${STELLAR_NETWORK:-testnet}"
+require_safe_network "$STELLAR_NETWORK"
+
 STELLAR_ACCOUNT="${STELLAR_ACCOUNT:-deployer}"
 POOL_CONTRACT_ID="${POOL_CONTRACT_ID:?Export POOL_CONTRACT_ID.}"
 TOKEN_A_ADDRESS="${TOKEN_A_ADDRESS:?Export TOKEN_A_ADDRESS.}"
 LEDGER_DEADLINE="${LEDGER_DEADLINE:?Export a near-term LEDGER_DEADLINE.}"
 
 
-require_stellar_cli
 CALLER_ADDRESS="${CALLER_ADDRESS:-$(stellar keys address "$STELLAR_ACCOUNT")}"
 reject_todo_placeholders "Replace TODO placeholders before running the demo." "$POOL_CONTRACT_ID" "$TOKEN_A_ADDRESS"
 [[ "$LEDGER_DEADLINE" =~ ^[0-9]+$ ]] || fail "LEDGER_DEADLINE must be a ledger sequence number."
 
-pool_key="$(pool_storage_key "$STELLAR_NETWORK" "$POOL_CONTRACT_ID")"
+
 mkdir -p target
 done_file="target/testnet-interact-${pool_key}.done"
 started_file="target/testnet-interact-${pool_key}.started"
