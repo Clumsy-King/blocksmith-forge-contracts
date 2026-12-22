@@ -54,6 +54,11 @@ jobs:
         run: |
           shellcheck --version
           git ls-files -z 'scripts/*.sh' | xargs -0 shellcheck
+      - name: Validate deployments.json against schema
+        run: |
+          pipx run --spec 'check-jsonschema[format]' check-jsonschema \
+            --schemafile deployments.schema.json \
+            deployments.json
 
   lint:
     name: Clippy
