@@ -13,7 +13,8 @@ Required Environment Variables:
   None (uses defaults unless initializing a pool).
 
 Optional Environment Variables (with defaults):
-  STELLAR_NETWORK     Target Stellar network name (default: testnet)
+  STELLAR_NETWORK     Target Stellar network name (default: testnet; allowed without override: testnet, futurenet, local)
+  ALLOW_NON_TESTNET   Set to "true" to allow networks other than testnet, futurenet, or local (default: false; see SECURITY.md)
   STELLAR_ACCOUNT     Stellar CLI identity / source account alias (default: deployer)
   POOL_CONTRACT_ID    Existing pool contract ID to reuse instead of deploying a new one
   INITIALIZE_POOL     Set to "true" to explicitly initialize an existing pool (default: false)
@@ -39,15 +40,15 @@ done
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# shellcheck source=scripts/lib.sh
+source "$ROOT_DIR/scripts/lib.sh"
+
 STELLAR_NETWORK="${STELLAR_NETWORK:-testnet}"
+require_safe_network "$STELLAR_NETWORK"
+
 STELLAR_ACCOUNT="${STELLAR_ACCOUNT:-deployer}"
 WASM_PATH="target/wasm32-unknown-unknown/release/amm_pool.wasm"
 BUILD_COMMAND="cargo build --target wasm32-unknown-unknown --release --locked"
-
-fail() {
-  printf 'Error: %s\n' "$1" >&2
-  exit 1
-}
 
 sha256_stdin() {
   if command -v sha256sum >/dev/null 2>&1; then

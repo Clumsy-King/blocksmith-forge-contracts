@@ -1,19 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/interact-testnet.sh [--help | -h]
+
+Purpose:
+  Run a full add-liquidity, swap, and remove-liquidity demo cycle against a
+  deployed amm_pool contract on Stellar Testnet.
+
+Required Environment Variables:
+  POOL_CONTRACT_ID    Deployed pool contract ID
+  TOKEN_A_ADDRESS     Contract address of token_a
+  LEDGER_DEADLINE     Near-term ledger sequence number deadline
+
+Optional Environment Variables (with defaults):
+  STELLAR_NETWORK     Target Stellar network name (default: testnet; allowed without override: testnet, futurenet, local)
+  ALLOW_NON_TESTNET   Set to "true" to allow networks other than testnet, futurenet, or local (default: false; see SECURITY.md)
+  STELLAR_ACCOUNT     Stellar CLI identity / source account alias (default: deployer)
+  CALLER_ADDRESS      Address used as provider/trader (default: resolved from STELLAR_ACCOUNT)
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+  esac
+done
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# shellcheck source=scripts/lib.sh
+source "$ROOT_DIR/scripts/lib.sh"
+
 STELLAR_NETWORK="${STELLAR_NETWORK:-testnet}"
+require_safe_network "$STELLAR_NETWORK"
+
 STELLAR_ACCOUNT="${STELLAR_ACCOUNT:-deployer}"
 POOL_CONTRACT_ID="${POOL_CONTRACT_ID:?Export POOL_CONTRACT_ID.}"
 TOKEN_A_ADDRESS="${TOKEN_A_ADDRESS:?Export TOKEN_A_ADDRESS.}"
 LEDGER_DEADLINE="${LEDGER_DEADLINE:?Export a near-term LEDGER_DEADLINE.}"
-
-fail() {
-  printf 'Error: %s\n' "$1" >&2
-  exit 1
-}
 
 sha256_hex() {
   if command -v sha256sum >/dev/null 2>&1; then
